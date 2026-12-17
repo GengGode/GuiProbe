@@ -1,7 +1,5 @@
 #pragma once
 
-namespace guiprobe
-{
 inline runtime_visualizer::~runtime_visualizer()
 {
     destroy();
@@ -212,8 +210,8 @@ inline void runtime_visualizer::event_main() noexcept
         inputs_.closed = [this] { request_stop(); };
         inputs_.redraw = [this] { request_redraw(); };
         inputs_.failed = [this] { fail_thread(); };
-        window_ = std::make_unique<platform::window>(parent_, inputs_);
-        platform::prepare_pixel_format(window_->handle());
+        window_ = std::make_unique<guiprobe::platform::window>(parent_, inputs_);
+        guiprobe::platform::prepare_pixel_format(window_->handle());
         window_->geometry(view_, clip_, shown_);
         {
             std::lock_guard lock(state_mutex_);
@@ -266,7 +264,7 @@ inline void runtime_visualizer::render_main(rect initial) noexcept
     bool initialized = false;
     try
     {
-        surface_ = std::make_unique<platform::surface>(window_->handle());
+        surface_ = std::make_unique<guiprobe::platform::surface>(window_->handle());
         surface_->resize(initial.width, initial.height);
         surface_->bind();
         target_ = {surface_->framebuffer(), initial.width, initial.height};
@@ -392,5 +390,3 @@ inline void runtime_visualizer::set_visible(bool visible)
 {
     enqueue_event([this, visible] { update_geometry(view_, clip_, visible); });
 }
-}
-

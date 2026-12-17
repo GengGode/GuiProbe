@@ -112,9 +112,11 @@ inline json::array integers(std::initializer_list<long long> values)
     return result;
 }
 }
+}
 
 inline void runtime_visualizer::start_probe()
 {
+    using namespace guiprobe;
     runtime_detail::server_options server_options;
     server_options.application = options_.application;
     server_options.allow_shutdown = options_.allow_shutdown;
@@ -129,6 +131,7 @@ inline void runtime_visualizer::start_probe()
 
 inline void runtime_visualizer::handle_request(const json::value& request, json::value& response, std::string& binary)
 {
+    using namespace guiprobe;
     using namespace probe_detail;
     using runtime_detail::protocol_error;
 
@@ -510,5 +513,3 @@ inline void runtime_visualizer::handle_request(const json::value& request, json:
 
     throw protocol_error("unknown_action", "unsupported action: " + action);
 }
-}
-

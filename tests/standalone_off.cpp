@@ -12,12 +12,12 @@
 
 namespace standalone_test
 {
-int frame_sum(const guiprobe::runtime_visualizer::frame_target& target);
+int frame_sum(const runtime_visualizer::frame_target& target);
 }
 
 int main()
 {
-    guiprobe::runtime_visualizer visualizer;
+    runtime_visualizer visualizer;
     const auto main_thread = GetCurrentThreadId();
     std::atomic<bool> initialized{false};
     std::atomic<int> frames{0};
@@ -25,7 +25,7 @@ int main()
     std::atomic<unsigned long> render_thread{0};
 
     visualizer.register_initialize([&] { initialized.store(true); });
-    visualizer.register_render([&](const guiprobe::runtime_visualizer::frame_target& target) {
+    visualizer.register_render([&](const runtime_visualizer::frame_target& target) {
         render_thread.store(GetCurrentThreadId());
         size_sum.store(standalone_test::frame_sum(target));
         glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
@@ -62,4 +62,3 @@ int main()
     }
     return 0;
 }
-

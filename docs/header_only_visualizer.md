@@ -12,9 +12,9 @@ GuiProbe 的静态库或 DLL，也不要求引入 GuiProbe 的 CMake 工程。�
 “单头文件形式”。
 
 当前目标是 Windows x64、C++20、OpenGL 4.3 Core。所有翻译单元必须使用相同的
-`GUIPROBE_ENABLE` 取值，MSVC 建议开启 `/utf-8`。入口默认提供全局类型别名
-`runtime_visualizer`；如果业务中已有同名类型，可以定义 `GUIPROBE_NO_GLOBAL_ALIAS` 后
-使用 `guiprobe::runtime_visualizer`。
+`GUIPROBE_ENABLE` 取值，MSVC 建议开启 `/utf-8`。入口类 `runtime_visualizer` 直接位于
+全局命名空间，不需要额外的命名空间前缀；平台、传输等内部实现类型仍位于 `guiprobe`
+命名空间。
 
 ## 业务工程依赖
 
@@ -43,7 +43,7 @@ python tools/amalgamate.py `
 它所在目录即可，其余依赖配置与多文件形式相同。
 
 单头文件只打包运行时入口所需的代码（含探针实现），不包含调试端的 `client.h` 和
-命令行；`GUIPROBE_ENABLE`、`GUIPROBE_NO_GLOBAL_ALIAS` 等开关保留。修改任何源头的
+命令行；`GUIPROBE_ENABLE` 等开关保留。修改任何源头的
 头文件后需要重新运行脚本生成，不要直接修改生成文件。单独的 `runtime_visualizer.h`
 会保留所有 `.inl` 文件与相对路径，因此两条交付路径可以并存。
 

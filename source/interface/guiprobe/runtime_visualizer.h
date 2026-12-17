@@ -43,15 +43,13 @@
 #include <thread>
 #include <utility>
 
-namespace guiprobe
-{
 // A drop-in window runtime for Windows applications. The host keeps its own rendering
 // backend, input handlers and business state; GuiProbe owns the carrier window, the
 // OpenGL surface and an opt-in local debugging server.
 class runtime_visualizer
 {
 public:
-    using rect = platform::rect;
+    using rect = guiprobe::platform::rect;
     using mouse_button_fn = std::function<void(int, int, double, double, int)>;
     using cursor_pos_fn = std::function<void(double, double)>;
     using scroll_fn = std::function<void(double, double)>;
@@ -142,7 +140,7 @@ private:
 #if GUIPROBE_ENABLE
     void start_probe();
     void handle_request(const json::value& request, json::value& response, std::string& binary);
-    std::unique_ptr<runtime_detail::probe_server> server_;
+    std::unique_ptr<guiprobe::runtime_detail::probe_server> server_;
     probe_options options_;
     std::function<std::string()> snapshot_;
     std::function<std::string()> hit_;
@@ -159,12 +157,12 @@ private:
     mutable std::mutex error_mutex_;
     std::exception_ptr error_;
     std::mutex join_mutex_;
-    handle ready_{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
-    handle exited_{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
-    runtime_detail::task_queue event_queue_;
-    runtime_detail::task_queue render_queue_;
+    guiprobe::handle ready_{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    guiprobe::handle exited_{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+    guiprobe::runtime_detail::task_queue event_queue_;
+    guiprobe::runtime_detail::task_queue render_queue_;
     std::thread event_thread_;
-    platform::window_events inputs_;
+    guiprobe::platform::window_events inputs_;
     callback init_;
     callback cleanup_;
     callback ready_frame_;
@@ -176,11 +174,10 @@ private:
     rect clip_{};
     rect present_area_{};
     bool shown_ = false;
-    std::unique_ptr<platform::window> window_;
-    std::unique_ptr<platform::surface> surface_;
+    std::unique_ptr<guiprobe::platform::window> window_;
+    std::unique_ptr<guiprobe::platform::surface> surface_;
     frame_target target_{};
 };
-}
 
 #include "runtime/visualizer.inl"
 
@@ -188,12 +185,7 @@ private:
 #include "runtime/probe.inl"
 #endif
 
-#ifndef GUIPROBE_NO_GLOBAL_ALIAS
-using runtime_visualizer = guiprobe::runtime_visualizer;
-#endif
-
 #pragma pop_macro("NOMINMAX")
 #pragma pop_macro("WIN32_LEAN_AND_MEAN")
 #pragma pop_macro("max")
 #pragma pop_macro("min")
-

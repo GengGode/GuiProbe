@@ -11,9 +11,9 @@
 
 int main()
 {
-    guiprobe::runtime_visualizer visualizer;
+    runtime_visualizer visualizer;
     std::atomic<int> frames{0};
-    visualizer.register_render([&](const guiprobe::runtime_visualizer::frame_target& target) {
+    visualizer.register_render([&](const runtime_visualizer::frame_target& target) {
         glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
         glViewport(0, 0, target.width, target.height);
         glDisable(GL_SCISSOR_TEST);
@@ -75,4 +75,3 @@ int main()
     }
     return 0;
 }
-

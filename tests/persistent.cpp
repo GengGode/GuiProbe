@@ -47,7 +47,7 @@ int pixel(const std::vector<std::uint8_t>& rgba, int width, int x, int y, int ch
 
 int main()
 {
-    guiprobe::runtime_visualizer visualizer;
+    runtime_visualizer visualizer;
     std::atomic<int> width{0};
     std::atomic<int> height{0};
     std::atomic<bool> toggle{false};
@@ -57,7 +57,7 @@ int main()
         width.store(new_width);
         height.store(new_height);
     });
-    visualizer.register_render([&](const guiprobe::runtime_visualizer::frame_target& target) {
+    visualizer.register_render([&](const runtime_visualizer::frame_target& target) {
         glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
         glViewport(0, 0, target.width, target.height);
         const bool on = toggle.load();

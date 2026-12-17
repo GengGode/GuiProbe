@@ -40,11 +40,11 @@ int main()
         return 1;
     }
 
-    guiprobe::runtime_visualizer visualizer;
+    runtime_visualizer visualizer;
     std::atomic<bool> toggle{false};
     std::atomic<bool> hit{false};
     std::atomic<int> rendered_width{0};
-    visualizer.register_render([&](const guiprobe::runtime_visualizer::frame_target& target) {
+    visualizer.register_render([&](const runtime_visualizer::frame_target& target) {
         rendered_width.store(target.width);
         glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
         glViewport(0, 0, target.width, target.height);
@@ -137,4 +137,3 @@ int main()
     }
     return 0;
 }
-

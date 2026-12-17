@@ -15,13 +15,13 @@
 
 namespace standalone_test
 {
-int frame_sum(const guiprobe::runtime_visualizer::frame_target& target);
+int frame_sum(const runtime_visualizer::frame_target& target);
 }
 
 int main()
 {
-    guiprobe::runtime_visualizer visualizer;
-    visualizer.register_render([&](const guiprobe::runtime_visualizer::frame_target& target) {
+    runtime_visualizer visualizer;
+    visualizer.register_render([&](const runtime_visualizer::frame_target& target) {
         standalone_test::frame_sum(target);
         glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
         glViewport(0, 0, target.width, target.height);
@@ -77,4 +77,3 @@ int main()
     }
     return 0;
 }
-

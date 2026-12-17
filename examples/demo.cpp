@@ -12,7 +12,7 @@
 
 namespace
 {
-using runtime = guiprobe::runtime_visualizer;
+using runtime = ::runtime_visualizer;
 
 constexpr int button_width = 128;
 constexpr int button_height = 64;
