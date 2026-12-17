@@ -6,10 +6,7 @@ function(gui_add_test name)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
 endfunction()
 
-if(NOT Python3_EXECUTABLE AND DEFINED ENV{GUIPROBE_PYTHON})
-    set(Python3_EXECUTABLE "$ENV{GUIPROBE_PYTHON}" CACHE FILEPATH "Python interpreter for tests" FORCE)
-endif()
-
+# 端到端验收脚本 tests/e2e.py 不在 CTest 中注册，按 README 手动运行，避免配置阶段查找 Python。
 gui_add_test(wire)
 gui_add_test(png PNG::PNG ZLIB::ZLIB)
 gui_add_test(transport meojson::meojson)
@@ -21,27 +18,6 @@ set_tests_properties(offscreen PROPERTIES SKIP_RETURN_CODE 77)
 gui_add_test(persistent guiprobe.runtime guiprobe.client)
 set_tests_properties(persistent PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
     ENVIRONMENT "GUIPROBE_REGISTRY_DIR=${CMAKE_CURRENT_BINARY_DIR}/persistent-registry")
-
-find_package(Python3 3.10 COMPONENTS Interpreter QUIET)
-if(Python3_Interpreter_FOUND)
-    execute_process(
-        COMMAND "${Python3_EXECUTABLE}" -c "import PIL"
-        RESULT_VARIABLE pillow_import_result
-        OUTPUT_QUIET ERROR_QUIET)
-    if(pillow_import_result EQUAL 0)
-        add_test(NAME e2e COMMAND Python3::Interpreter
-            "${CMAKE_CURRENT_SOURCE_DIR}/e2e.py"
-            $<TARGET_FILE:guiprobe_demo>
-            $<TARGET_FILE:guiprobe>
-            "${CMAKE_CURRENT_BINARY_DIR}/evidence")
-        set_tests_properties(e2e PROPERTIES TIMEOUT 150 RUN_SERIAL TRUE
-            ENVIRONMENT "PYTHONUTF8=1")
-    else()
-        message(WARNING "Python found but Pillow is missing; e2e test is not registered")
-    endif()
-else()
-    message(WARNING "Python 3.10+ was not found; e2e test is not registered")
-endif()
 
 add_executable(standalone_off_test standalone_off.cpp standalone_off_helper.cpp)
 set_cxx_compile_options(standalone_off_test)

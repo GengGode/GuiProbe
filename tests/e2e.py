@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""通过命令行工具驱动示例程序完成的端到端验收。"""
+"""通过命令行工具驱动示例程序完成的端到端验收（手动运行，不注册到 CTest）。"""
 
 from __future__ import annotations
 

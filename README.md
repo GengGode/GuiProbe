@@ -27,8 +27,8 @@ CMake 工程组织参考了
 - vcpkg 清单依赖：`meojson` 5.1.2、`libpng` 1.6.58、`zlib` 1.3.2、`glad` 0.1.36
   （`gl-api-latest`、`extensions` 特性）、`tbb`（关闭默认特性）和 `spdlog`，默认
   triplet 为 `x64-windows-static-md`。
-- 构建、单头文件打包和 C++ 测试只需要 CMake；只有外部验收脚本 `e2e` 需要
-  Python 3.10+ 与 Pillow。
+- 构建、单头文件打包和 C++ 测试只需要 CMake。可选的端到端验收脚本
+  `tests/e2e.py` 需要 Python 3.10+ 与 Pillow，不参与 CTest 注册。
 
 ## 构建与测试
 
@@ -51,13 +51,20 @@ ctest --preset win-x64-debug --output-on-failure
 提交变化时自动增加补丁版本并写回这两个文件；命令行通过编译定义获取解析出的版本号。
 这两个版本文件的改动需要随代码一起提交；工作区有未提交修改时不会自动改版本号。
 
-如果希望运行 `e2e`，请让 CMake 找到带 Pillow 的 Python 3.10+，或者在配置前把
-`GUIPROBE_PYTHON` 设置为解释器完整路径（或者直接传 `-DPython3_EXECUTABLE=...`）。
-找不到 Python 或 Pillow 时，配置会给出警告并只跳过 `e2e`；单头文件验证测试由 CMake
-生成，不依赖 Python。
+`e2e` 验收脚本不注册到 CTest，配置阶段也不会查找 Python。需要时先完成构建，再手动运行
+（Python 3.10+ 且安装 Pillow）：
 
-测试包括协议帧、PNG、实例登记与管道、真实 OpenGL 离屏表面、持久会话、端到端命令行
-验收、“两个翻译单元同时包含入口”、“关闭探针后不链接 JSON/PNG 依赖”的独立构建，
+```powershell
+python tests/e2e.py `
+    build/win-x64-debug/bin/Debug/guiprobe_demo.exe `
+    build/win-x64-debug/bin/Debug/guiprobe.exe `
+    build/win-x64-debug/tests/evidence
+```
+
+单头文件验证测试由 CMake 生成，不依赖 Python。
+
+测试包括协议帧、PNG、实例登记与管道、真实 OpenGL 离屏表面、持久会话、
+“两个翻译单元同时包含入口”、“关闭探针后不链接 JSON/PNG 依赖”的独立构建，
 以及将头文件打包成单个 `guiprobe.h` 后在打开/关闭探针两种配置下的编译和运行。
 没有可用 OpenGL 4.3 Core 时，部分测试会以退出码 77 跳过，其余测试会直接失败；跳过
 不能视为通过。
