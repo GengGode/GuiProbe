@@ -1,5 +1,8 @@
 # vcpkg 配置脚本，必须在 project() 之前 include。
 #
+# 所有 vcpkg 环境变量和 CMake 缓存变量都集中在 set_vcpkg_config 宏里。
+# 下方代码只负责读取配置文件、计算宏里用到的变量，并在最后调用该宏。
+#
 # 项目根目录下的本地配置文件会覆盖同名环境变量：
 #   .vcpkg-root
 #   .vcpkg-target-triplet
@@ -12,6 +15,28 @@
 #
 # 注意：CMAKE_*、VCPKG_*、ENV{...} 是 CMake 和 vcpkg 规定的名字，
 # 大小写和拼写必须保持原样，下面的自定义变量和函数使用小写蛇形命名。
+
+# 集中设置所有 vcpkg 相关变量。
+# 宏展开时使用文件下方计算出的 vcpkg_root、target_triplet 等变量。
+macro(set_vcpkg_config)
+    if(VCPKG_INSTALLED)
+        set(VCPKG_MANIFEST_INSTALL OFF CACHE BOOL "跳过清单自动安装" FORCE)
+    else()
+        set(VCPKG_MANIFEST_INSTALL ON CACHE BOOL "配置时自动安装清单依赖" FORCE)
+    endif()
+    set(ENV{VCPKG_ROOT} "${vcpkg_root}")
+    set(ENV{VCPKG_TARGET_TRIPLET} "${target_triplet}")
+    set(ENV{VCPKG_HOST_TRIPLET} "${host_triplet}")
+    set(ENV{VCPKG_BINARY_SOURCES} "${binary_sources}")
+    set(ENV{VCPKG_OVERLAY_PORTS} "${overlay_ports}")
+    set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE STRING "vcpkg 工具链文件" FORCE)
+    set(VCPKG_APPLOCAL_DEPS ON CACHE BOOL "将依赖的 DLL 复制到可执行文件旁边")
+    set(VCPKG_MANIFEST_MODE ON CACHE BOOL "使用 vcpkg 清单模式")
+    set(VCPKG_MANIFEST_DIR "${manifest_dir}" CACHE PATH "存放 vcpkg.json 的目录")
+    set(VCPKG_TARGET_TRIPLET "${target_triplet}" CACHE STRING "vcpkg 目标 triplet")
+    set(VCPKG_HOST_TRIPLET "${host_triplet}" CACHE STRING "vcpkg 宿主 triplet")
+    set(VCPKG_INSTALLED_DIR "${installed_dir}")
+endmacro()
 
 # 读取配置文件的第一行，并去掉首尾空白。
 function(vcpkg_read_first_line config_path result_variable)
@@ -106,26 +131,6 @@ if(NOT VCPKG_INSTALLED AND EXISTS "${manifest_file}")
     file(WRITE "${install_state_file}" "${current_manifest}")
 endif()
 
-# 和模板一样，把所有 vcpkg 外部变量和缓存变量集中在这里设置。
-macro(set_vcpkg_config)
-    if(VCPKG_INSTALLED)
-        set(VCPKG_MANIFEST_INSTALL OFF CACHE BOOL "跳过清单自动安装" FORCE)
-    else()
-        set(VCPKG_MANIFEST_INSTALL ON CACHE BOOL "配置时自动安装清单依赖" FORCE)
-    endif()
-    set(ENV{VCPKG_ROOT} "${vcpkg_root}")
-    set(ENV{VCPKG_TARGET_TRIPLET} "${target_triplet}")
-    set(ENV{VCPKG_HOST_TRIPLET} "${host_triplet}")
-    set(ENV{VCPKG_BINARY_SOURCES} "${binary_sources}")
-    set(ENV{VCPKG_OVERLAY_PORTS} "${overlay_ports}")
-    set(CMAKE_TOOLCHAIN_FILE "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE STRING "vcpkg 工具链文件" FORCE)
-    set(VCPKG_APPLOCAL_DEPS ON CACHE BOOL "将依赖的 DLL 复制到可执行文件旁边")
-    set(VCPKG_MANIFEST_MODE ON CACHE BOOL "使用 vcpkg 清单模式")
-    set(VCPKG_MANIFEST_DIR "${manifest_dir}" CACHE PATH "存放 vcpkg.json 的目录")
-    set(VCPKG_TARGET_TRIPLET "${target_triplet}" CACHE STRING "vcpkg 目标 triplet")
-    set(VCPKG_HOST_TRIPLET "${host_triplet}" CACHE STRING "vcpkg 宿主 triplet")
-    set(VCPKG_INSTALLED_DIR "${installed_dir}")
-endmacro()
-
+# 所有值计算完毕后，调用文件开头定义的宏完成设置。
 set_vcpkg_config()
 
