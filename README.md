@@ -25,7 +25,8 @@ CMake 工程组织参考了
 - Windows 10 x64、Visual Studio 2022 的 C++ 工具链（MSVC 19.44）、Windows SDK 10.0.26100。
 - CMake 3.25+、vcpkg，以及支持 OpenGL 4.3 Core 的桌面驱动。
 - vcpkg 清单依赖：`meojson` 5.1.2、`libpng` 1.6.58、`zlib` 1.3.2、`glad` 0.1.36
-  （`gl-api-latest`、`extensions` 特性），默认 triplet 为 `x64-windows-static-md`。
+  （`gl-api-latest`、`extensions` 特性）、`tbb`（关闭默认特性）和 `spdlog`，默认
+  triplet 为 `x64-windows-static-md`。
 - 构建、单头文件打包和 C++ 测试只需要 CMake；只有外部验收脚本 `e2e` 需要
   Python 3.10+ 与 Pillow。
 
@@ -58,7 +59,8 @@ ctest --preset win-x64-debug --output-on-failure
 测试包括协议帧、PNG、实例登记与管道、真实 OpenGL 离屏表面、持久会话、端到端命令行
 验收、“两个翻译单元同时包含入口”、“关闭探针后不链接 JSON/PNG 依赖”的独立构建，
 以及将头文件打包成单个 `guiprobe.h` 后在打开/关闭探针两种配置下的编译和运行。
-离屏相关测试在没有可用 OpenGL 4.3 Core 时以退出码 77 表示跳过，不能视为通过。
+没有可用 OpenGL 4.3 Core 时，部分测试会以退出码 77 跳过，其余测试会直接失败；跳过
+不能视为通过。
 
 ## 运行样例
 
@@ -113,14 +115,18 @@ visualizer.register_probe_state([&] {
     return camera_state_json(); // 返回 UTF-8 JSON 对象字符串
 });
 visualizer.enable_probe({.application = "MyViewer"});
-visualizer.initialize(parent_window, {0, 0, view_width, view_height}, true);
-// 或在没有父窗口时：visualizer.initialize_offscreen(view_width, view_height);
+visualizer.set_parent_window(parent_window); // 独立窗口或离屏模式不设置
+visualizer.set_rect(0, 0, view_width, view_height);
+if (!visualizer.initialize(runtime_visualizer::surface_mode::window, true))
+    return 1;
+// 离屏：visualizer.initialize(runtime_visualizer::surface_mode::offscreen, true);
 ```
 
-业务工程需要提供 `glad::glad`、`opengl32`、`user32`、`gdi32`；开启探针时还需要
-`meojson::meojson`、`PNG::PNG`、`ZLIB::ZLIB`。不需要编译或链接 GuiProbe 自身的库。
-全工程设置 `GUIPROBE_ENABLE=0` 可以在编译期完全移除探针及 JSON、PNG、通信实现。
-详细步骤和线程约定见 [窗口接入指南](docs/header_only_visualizer.md)。
+业务工程需要提供 `glad::glad`、`TBB::tbb`、`spdlog::spdlog`、`opengl32`、`user32`、
+`gdi32`；开启探针时还需要 `meojson::meojson`、`PNG::PNG`、`ZLIB::ZLIB`。不需要编译
+或链接 GuiProbe 自身的库。全工程设置 `GUIPROBE_ENABLE=0` 可以在编译期完全移除探针及
+JSON、PNG、通信实现，但基础运行时仍需要 TBB 和 spdlog。详细步骤和线程约定见
+[窗口接入指南](docs/header_only_visualizer.md)。
 
 ## 单头文件打包
 
@@ -154,6 +160,7 @@ cmake "-Damalgamate_entry=source/interface/guiprobe/runtime_visualizer.h" `
 - [设计理念](docs/design_philosophy.md)
 - [AI 应用指南](docs/ai_usage.md)
 - [架构与本机传输层设计](docs/architecture.md)
+- [runtime_visualizer 接口设计](docs/runtime_visualizer.md)
 - [窗口接入指南](docs/header_only_visualizer.md)
 - [本地协议](docs/protocol.md)
 - [命令行与产物](docs/cli.md)
@@ -164,6 +171,10 @@ cmake "-Damalgamate_entry=source/interface/guiprobe/runtime_visualizer.h" `
 该表面，不包含外层宿主窗口。ImGui 自动识别、MCP、共享纹理、远程接入和其它平台的适配
 尚未实现。真实业务实例默认不开放远程关闭能力，需要显式设置
 `probe_options::allow_shutdown`。
+
+当前实现按上述接口声明完成了窗口、嵌入和离屏模式的调用方式迁移；`surface_mode::texture`
+共享纹理模式暂时只保留接口，初始化返回 `false`。输入回调和 `post_*` 最终分发目前仍在
+事件线程执行，尚未迁移到设计文档要求的渲染线程，后续会单独处理。
 
 ## 说明
 

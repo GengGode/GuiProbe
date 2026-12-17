@@ -20,7 +20,7 @@ GuiProbe 的静态库或 DLL，也不要求引入 GuiProbe 的 CMake 工程。�
 
 | 配置 | 依赖 |
 | --- | --- |
-| 基础窗口/离屏渲染 | C++20、`glad::glad`（vcpkg `glad` 的 `gl-api-latest`、`extensions` 特性）、`opengl32`、`user32`、`gdi32` |
+| 基础窗口/离屏渲染 | C++20、`glad::glad`（vcpkg `glad` 的 `gl-api-latest`、`extensions` 特性）、`TBB::tbb`、`spdlog::spdlog`、`opengl32`、`user32`、`gdi32` |
 | 默认启用探针 | 基础依赖 + `meojson::meojson`、`PNG::PNG`、`ZLIB::ZLIB` |
 | `GUIPROBE_ENABLE=0` | 只需基础依赖 |
 
@@ -59,9 +59,11 @@ cmake "-Damalgamate_entry=source/interface/guiprobe/runtime_visualizer.h" `
 1. 复制 `source/interface/guiprobe/`，保留其中的 `.inl` 文件与相对目录。
 2. 保留原有渲染后端和输入处理，在 `register_initialize`、`register_render`、
    `register_resize`、`register_destroy` 中注册原有回调。
-3. 在初始化之前注册鼠标、光标、滚轮、键盘回调；坐标相对完整视图左上角。
+3. 在初始化之前注册鼠标、光标、滚轮、键盘、字符、焦点和拖放回调；坐标相对完整视图
+   左上角。
 4. 只在需要调试时、初始化之前调用 `enable_probe`。
-5. 宿主选择嵌入宿主窗口或独立离屏启动；在父窗口销毁前调用 `destroy()`。
+5. 设置父窗口（仅嵌入模式）、矩形和显隐，再调用 `initialize(mode, sync_wait)`；在父窗口
+   销毁前调用 `destroy()`。
 
 ```cpp
 #include <guiprobe/runtime_visualizer.h>
@@ -82,22 +84,33 @@ visualizer.register_mouse_button([&](int button, int action, double x, double y,
 if (debug_requested)
     visualizer.enable_probe({.application = "MyViewer"});
 
-visualizer.initialize(parent_window, {0, 0, width, height}, true);
-// 独立离屏：visualizer.initialize_offscreen(width, height);
+visualizer.set_parent_window(parent_window); // 独立窗口或离屏模式不设置
+visualizer.set_rect(0, 0, width, height);
+if (!visualizer.initialize(runtime_visualizer::surface_mode::window, true))
+    return 1;
+// 独立离屏：visualizer.initialize(runtime_visualizer::surface_mode::offscreen, true);
 ```
 
 启动成功后可以在调试端用 `guiprobe list --json` 找到 `application`、PID 对应的会话。
-宿主需要确认运行时就绪时调用 `wait_ready(10s)`；超时不等于实例退出。`failure()` 和
-`rethrow_if_failed()` 用于区分布尔返回的等待超时与后台线程异常。
+`initialize` 在 `sync_wait=true` 时等待内部初始化结束并返回结果；异步启动时它只返回
+启动结果，后续失败通过 spdlog 记录日志。当前没有 `wait_ready`、`failure` 一类查询接口。
 
 ## 回调与线程约定
 
-- `register_initialize`、`register_resize`、`register_render`、`register_destroy` 在渲染
-  线程同步执行。`register_render` 收到的 `frame_target` 只在当前回调期间借用，尺寸变化
-  后会更换 FBO。
-- `register_mouse_button`、`register_cursor_pos`、`register_scroll`、`register_key` 在事件
-  线程执行。鼠标按钮编号 0/1/2 分别表示左/右/中键，动作 1 表示按下、0 表示释放；
-  键盘使用 GLFW 兼容编号。探针点击复用同一组输入回调，不移动系统鼠标、不抢焦点。
+- `register_initialize`、`register_resize`、`register_render`、`register_destroy`、
+  `register_frame_ready`、`register_close` 在渲染线程同步执行。`register_render` 收到的
+  `frame_target` 只在当前回调期间借用，尺寸变化后会更换 FBO。
+- `register_close` 用于独立窗口：事件线程把关闭决定交给渲染线程执行回调，返回 `true`
+  允许关闭，返回 `false` 取消；未注册时默认允许。`register_cursor_shape` 是纹理模式的
+  宿主光标通知，目前纹理模式未实现，回调不会被调用。
+- 当前实现中的输入回调——`register_mouse_button`、`register_cursor_pos`、
+  `register_cursor_enter`、`register_scroll`、`register_key`、`register_char`、
+  `register_focus`、`register_drop`——以及 `post_*` 投递的任务仍在事件线程执行；设计稿中
+  “输入回调统一在渲染线程”的目标尚未完成，后续再迁移。
+- 鼠标按钮编号 0/1/2 分别表示左/右/中键，动作 1 表示按下、0 表示释放，修饰键位与
+  GLFW 一致；滚轮回调参数为 `(dx, dy, mods)`，键盘回调为
+  `(key, scancode, action, mods)`，字符回调使用 Unicode 码点。探针点击复用同一组输入
+  回调，不移动系统鼠标、不抢焦点。
 - `register_probe_state` 和 `register_click_result` 在渲染线程调用。前者必须返回 UTF-8
   JSON 对象字符串；不注册时截图中的 `state` 为 `{}`。后者返回释放事件命中的业务目标
   路径，空字符串表示未命中；不注册时响应中的 `hit_reported` 为 `false`，此时
@@ -107,12 +120,15 @@ visualizer.initialize(parent_window, {0, 0, width, height}, true);
 - 回调在初始化前注册，捕获对象需要活到 `destroy()` 完成。不要在回调中析构
   `runtime_visualizer`；从运行时线程调用 `destroy()` 只会请求停止。
 
-## 视图、裁剪与呈现
+## 视图、尺寸与呈现
 
-`initialize(parent, view, visible)` 的 `view` 相对父窗口客户区，`clip` 相对完整视图。嵌入
-模式只为可见的裁剪区域创建屏幕子窗口，但 FBO 始终覆盖完整视图，因此截图不会因裁剪而
-变小。`set_rect(view, clip)` 和 `set_visible(bool)` 通过事件队列更新几何信息。
-离屏模式不要求父窗口、不呈现、不抢焦点，仍然运行相同的消息泵、渲染回调和探针逻辑。
+`set_rect(x, y, width, height)` 使用物理像素。嵌入模式下 `x`、`y` 相对父窗口客户区，
+独立窗口下使用屏幕坐标，离屏模式忽略位置。宽高就是渲染区域尺寸，FBO 始终覆盖完整
+尺寸；不再提供独立的裁剪矩形。`set_rect` 和 `set_visible` 可在初始化前设置，运行中
+通过事件队列异步生效。`set_title`、`set_focus`、`set_cursor_shape` 主要服务于窗口
+模式，离屏模式不影响渲染。`surface_mode::texture` 共享纹理模式目前只保留接口，调用
+`initialize` 会返回 `false`。离屏模式不要求父窗口、不呈现、不抢焦点，仍然运行相同的
+消息泵、渲染回调和探针逻辑。
 
 ## 探针配置
 

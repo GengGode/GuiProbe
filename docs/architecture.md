@@ -53,9 +53,9 @@ AI / 自动化脚本
 可以继续使用自己的后端。每次绘制完成后帧号递增；采集时在同一渲染线程内绘制、读取
 业务状态、读回 FBO 像素并编码 PNG，因此元数据与图片来自同一帧。
 
-跨线程任务通过带事件唤醒的任务队列传递：`enqueue_event` 由事件线程处理，
-`enqueue_render` 由渲染线程在下一次绘制前处理。任务的执行顺序是确定性的；
-探针命令与业务回调共享同一套队列，不额外创建线程去调用业务代码。
+跨线程任务通过基于 TBB 并发队列和 Win32 事件唤醒的任务队列传递：`enqueue_event` 由
+事件线程处理，`enqueue_render` 由渲染线程在下一次绘制前处理。探针命令与业务回调共享
+同一套队列，不额外创建线程去调用业务代码。输入回调目前仍在事件线程执行。
 
 ## 本机进程通信
 
@@ -80,15 +80,18 @@ AI / 自动化脚本
 | `platform/window.h` | 载体窗口、消息泵、输入映射 |
 | `platform/surface.h` | WGL 上下文、FBO、读回、窗口呈现 |
 | `runtime/task_queue.h` | 事件线程/渲染线程任务队列 |
+| `runtime/visualizer.inl` | `runtime_visualizer` 的窗口、渲染、输入投递实现 |
+| `runtime_visualizer.h` | 运行时公开声明与 `frame_slot` 帧槽接口 |
 | `runtime/server.h` | 实例登记、管道监听、连接工作线程与错误响应 |
 | `runtime/probe.inl` | `hello/resize/click/capture/shutdown` 语义 |
 | `client.h/.inl` | 同步客户端、请求编号与二进制图像读取 |
 
 ## 依赖与裁剪
 
-基础运行时依赖 `glad::glad`、`opengl32`、`user32`、`gdi32` 和标准 C++20。启用探针还需要
-`meojson::meojson`、`PNG::PNG`、`ZLIB::ZLIB`。`GUIPROBE_ENABLE=0` 必须对整个宿主的所有
-翻译单元保持一致；此时探针相关入口变成空操作，头文件不再包含 JSON、PNG 或通信实现。
+基础运行时依赖 `glad::glad`、`TBB::tbb`、`spdlog::spdlog`、`opengl32`、`user32`、`gdi32`
+和标准 C++20。启用探针还需要 `meojson::meojson`、`PNG::PNG`、`ZLIB::ZLIB`。
+`GUIPROBE_ENABLE=0` 必须对整个宿主的所有翻译单元保持一致；此时探针相关入口变成空操作，
+头文件不再包含 JSON、PNG 或通信实现。
 
-当前不提供跨平台抽象、ImGui 自动识别、共享纹理或远程监听。调试命令只操作 `main` 表面，
-不合成外层宿主窗口。
+当前不提供跨平台抽象、ImGui 自动识别、共享纹理或远程监听；`surface_mode::texture` 仅保留
+接口，初始化会返回 `false`。调试命令只操作 `main` 表面，不合成外层宿主窗口。
