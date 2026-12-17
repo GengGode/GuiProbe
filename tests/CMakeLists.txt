@@ -1,2 +1,10 @@
-# Test targets are added together with the components they cover.
+function(gui_add_test name)
+    add_executable(${name}_test ${name}.cpp)
+    set_cxx_compile_options(${name}_test)
+    target_link_libraries(${name}_test PRIVATE guiprobe.interface ${ARGN})
+    add_test(NAME ${name} COMMAND ${name}_test)
+    set_tests_properties(${name} PROPERTIES TIMEOUT 30)
+endfunction()
 
+gui_add_test(wire)
+gui_add_test(png PNG::PNG ZLIB::ZLIB)
