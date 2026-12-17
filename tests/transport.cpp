@@ -44,7 +44,7 @@ int main()
         for (const auto& item : guiprobe::registry::list_instances())
             CHECK(item.application != "GuiProbeTest");
 
-        // A buffer round-trip through the framing helpers only needs the header encoding here.
+        // 帧编解码辅助函数这里只需要校验帧头编码。
         const auto header = guiprobe::wire::encode(guiprobe::wire::kind::request, 3, 1);
         CHECK(header[0] == 'G' && header[1] == 'P' && header[2] == 'R' && header[3] == 'B');
         std::cout << "transport checks passed\n";

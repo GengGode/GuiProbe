@@ -18,13 +18,13 @@ struct instance
     std::string started_at;
 };
 
-// Returns \\.\pipe\guiprobe-<session_id>.
+// 返回 \\.\pipe\guiprobe-<session_id>。
 [[nodiscard]] std::wstring pipe_name(const std::string& session_id);
 [[nodiscard]] std::string new_session_id();
 [[nodiscard]] std::filesystem::path instance_directory();
 [[nodiscard]] std::vector<instance> list_instances();
 
-// Writes the instance file on construction and removes it on destruction.
+// 构造时写入实例文件，析构时移除。
 class registration
 {
 public:

@@ -199,7 +199,7 @@ struct target
 };
 }
 
-// Called once on the event thread after the CS_OWNDC carrier window is created.
+// 在 CS_OWNDC 载体窗口创建后由事件线程调用一次。
 inline void prepare_pixel_format(HWND window)
 {
     using namespace surface_detail;
@@ -219,8 +219,8 @@ inline void prepare_pixel_format(HWND window)
         win32_error("SetPixelFormat");
 }
 
-// Owns a private OpenGL 4.3 Core context and its offscreen color/depth target.
-// All members are used on the rendering thread. The carrier window must outlive the surface.
+// 持有私有的 OpenGL 4.3 Core 上下文及其离屏颜色/深度目标。
+// 所有成员都在渲染线程使用，载体窗口必须比 surface 活得更久。
 class surface
 {
 public:
@@ -276,7 +276,7 @@ public:
 
         surface_detail::target next;
         {
-            // Restore the caller's bindings before the previous target is released.
+            // 在释放旧目标之前恢复调用方的绑定状态。
             const binding_guard saved;
             glGenTextures(1, &next.texture);
             glBindTexture(GL_TEXTURE_2D, next.texture);
@@ -318,7 +318,7 @@ public:
         surface_detail::check_gl("bind render target");
     }
 
-    // Returns top-left-origin, tightly packed RGBA8 pixels for the complete target.
+    // 返回完整目标以左上角为原点、紧密排列的 RGBA8 像素。
     [[nodiscard]] std::vector<std::uint8_t> read_rgba()
     {
         using namespace surface_detail;
@@ -373,7 +373,7 @@ public:
         return pixels;
     }
 
-    // Copies the visible part `(x, y, width, height)` of the complete view to the window back buffer.
+    // 把完整视图中 `(x, y, width, height)` 的可见区域复制到窗口后缓冲。
     void present(int x, int y, int width, int height)
     {
         using namespace surface_detail;

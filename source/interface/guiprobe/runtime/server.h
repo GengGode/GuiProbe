@@ -41,8 +41,8 @@ struct server_options
     std::function<void()> on_shutdown_request;
 };
 
-// Owns the local listener, instance registration and request worker threads.
-// The request handler is serialized across connections.
+// 持有本机监听、实例登记和请求工作线程。
+// 请求处理函数在多个连接之间串行执行。
 class probe_server
 {
 public:
@@ -63,7 +63,7 @@ public:
 
     ~probe_server() { stop(); }
 
-    // Idempotent; waits until the accept loop and all connection workers have finished.
+    // 可重复调用；等待接受循环和所有连接工作线程退出。
     void stop()
     {
         std::lock_guard stop_lock(stop_mutex_);

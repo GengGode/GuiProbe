@@ -32,7 +32,7 @@ inline std::size_t checked_size(std::int64_t width, std::int64_t height)
 
 }
 
-// Encodes tightly packed, top-left-origin RGBA8 pixels. The returned buffer owns the PNG.
+// 将紧密排列、左上角为原点的 RGBA8 像素编码为 PNG，返回的缓冲区拥有结果数据。
 [[nodiscard]] inline std::vector<std::uint8_t> encode_png(std::span<const std::uint8_t> rgba, int width, int height) try
 {
     const auto expected = png_detail::checked_size(width, height);
@@ -59,7 +59,7 @@ catch (const std::bad_alloc&)
     throw std::length_error("not enough memory for PNG encoding");
 }
 
-// Decodes a non-interlaced RGBA8 PNG and validates its dimensions. Output rows are top-down.
+// 解码非交错 RGBA8 PNG 并校验尺寸，输出行从上到下排列。
 [[nodiscard]] inline std::vector<std::uint8_t> decode_png(std::span<const std::uint8_t> input, int width, int height) try
 {
     const auto expected = png_detail::checked_size(width, height);

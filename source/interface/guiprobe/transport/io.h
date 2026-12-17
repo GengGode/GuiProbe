@@ -57,8 +57,8 @@ inline bool is_eof_error(DWORD code)
     return code == ERROR_BROKEN_PIPE || code == ERROR_PIPE_NOT_CONNECTED || code == ERROR_NO_DATA || code == ERROR_HANDLE_EOF;
 }
 
-// Completes an overlapped operation. On timeout or failure the operation is cancelled and drained
-// before returning, so stack buffers borrowed by the kernel stay valid.
+// 完成重叠操作。超时或失败时先取消并等待操作结束再返回，
+// 避免内核仍引用栈上的缓冲区。
 inline DWORD complete(HANDLE pipe, OVERLAPPED& operation, const char* name, deadline until, bool allow_eof_at_start)
 {
     const DWORD wait = WaitForSingleObject(operation.hEvent, wait_milliseconds(until));
@@ -178,7 +178,7 @@ inline void write_message(HANDLE pipe, wire::kind type, std::uint64_t id, std::s
         write_exact(pipe, payload.data(), payload.size(), until);
 }
 
-// Opens the client end of a named pipe, retrying while all instances are busy.
+// 打开命名管道的客户端，在所有实例都忙时重试。
 inline handle open_pipe(const std::wstring& name, deadline until)
 {
     const auto first_attempt = clock::now();

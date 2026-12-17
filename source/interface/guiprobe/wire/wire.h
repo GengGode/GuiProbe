@@ -70,7 +70,7 @@ inline void validate(kind type, std::uint64_t id, std::uint64_t size)
 }
 }
 
-// All integers are little-endian. The header is followed by exactly `size` payload bytes.
+// 所有整数均为小端序；帧头后面恰好跟随 `size` 字节载荷。
 [[nodiscard]] inline std::array<std::uint8_t, header_size> encode(kind type, std::uint64_t id, std::uint64_t size)
 {
     detail::validate(type, id, size);
@@ -95,4 +95,3 @@ inline void validate(kind type, std::uint64_t id, std::uint64_t size)
     return {type, id, size};
 }
 }
-

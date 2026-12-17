@@ -11,7 +11,7 @@
 
 namespace guiprobe
 {
-// Synchronous client for one GuiProbe session. A connection is not shared between threads.
+// 单个 GuiProbe 会话的同步客户端；一条连接不能在多个线程间共享。
 class client
 {
 public:
@@ -32,14 +32,14 @@ public:
     [[nodiscard]] bool connected() const noexcept { return static_cast<bool>(pipe_); }
     [[nodiscard]] const std::string& session_id() const noexcept { return session_id_; }
 
-    // Protocol fields v, request_id, action and session_id are reserved in `fields`.
+    // `fields` 中不能包含保留字段 v、request_id、action 和 session_id。
     reply request(const std::string& action, const json::value& fields = json::value(json::object{}),
                   std::chrono::milliseconds timeout = std::chrono::seconds(30));
 
     json::value hello(std::chrono::milliseconds timeout = std::chrono::seconds(5));
     json::value resize(int width, int height);
     json::value click(int x, int y);
-    // When timeout is zero, the deadline is derived from timeout_ms in `fields`.
+    // timeout 为零时，按 `fields` 中的 timeout_ms 推导截止时间。
     reply capture(const json::value& fields = json::value(json::object{}), std::chrono::milliseconds timeout = std::chrono::milliseconds(0));
     json::value shutdown();
 
@@ -51,4 +51,3 @@ private:
 }
 
 #include "client.inl"
-

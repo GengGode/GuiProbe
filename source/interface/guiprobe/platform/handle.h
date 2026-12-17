@@ -16,7 +16,7 @@
 
 namespace guiprobe
 {
-// Owns a Win32 HANDLE. A null value represents an invalid handle.
+// 持有 Win32 HANDLE；空值表示无效句柄。
 class handle
 {
 public:
@@ -53,4 +53,3 @@ private:
     HANDLE value_ = nullptr;
 };
 }
-

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end checks that drive the demo through the command line tool."""
+"""通过命令行工具驱动示例程序完成的端到端验收。"""
 
 from __future__ import annotations
 
