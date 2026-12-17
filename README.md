@@ -121,6 +121,7 @@ visualizer.initialize(parent_window, {0, 0, view_width, view_height}, true);
 
 ## 文档
 
+- [CMake 与 vcpkg 工程约定及经验总结](docs/cmake_notes.md)
 - [设计理念](docs/design_philosophy.md)
 - [AI 应用指南](docs/ai_usage.md)
 - [架构与本机传输层设计](docs/architecture.md)
