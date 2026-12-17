@@ -13,3 +13,7 @@ set_tests_properties(transport PROPERTIES ENVIRONMENT "GUIPROBE_REGISTRY_DIR=${C
 
 gui_add_test(offscreen glad::glad opengl32 user32 gdi32)
 set_tests_properties(offscreen PROPERTIES SKIP_RETURN_CODE 77)
+
+gui_add_test(persistent guiprobe.runtime guiprobe.client)
+set_tests_properties(persistent PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
+    ENVIRONMENT "GUIPROBE_REGISTRY_DIR=${CMAKE_CURRENT_BINARY_DIR}/persistent-registry")

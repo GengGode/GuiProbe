@@ -181,6 +181,7 @@ inline void write_message(HANDLE pipe, wire::kind type, std::uint64_t id, std::s
 // Opens the client end of a named pipe, retrying while all instances are busy.
 inline handle open_pipe(const std::wstring& name, deadline until)
 {
+    const auto first_attempt = clock::now();
     for (;;)
     {
         handle pipe(CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
@@ -196,7 +197,15 @@ inline handle open_pipe(const std::wstring& name, deadline until)
             continue;
         }
         if (error == ERROR_FILE_NOT_FOUND)
+        {
+            const auto grace_end = (std::min)(until, first_attempt + std::chrono::milliseconds(1000));
+            if (clock::now() < grace_end)
+            {
+                Sleep(5);
+                continue;
+            }
             throw eof_error("named pipe not found");
+        }
         throw_win32("CreateFileW", error);
     }
 }
