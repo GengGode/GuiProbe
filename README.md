@@ -39,10 +39,12 @@ cmake --build --preset win-x64-debug
 ctest --preset win-x64-debug --output-on-failure
 ```
 
-首次配置会按 `vcpkg.json` 自动安装依赖到 `build/win-x64-debug/vcpkg_installed`。依赖清单、
-工具链和已安装状态都未变化时，配置会输出 `vcpkg dependencies unchanged, skipping install`
-并跳过安装；需要强制刷新时加 `-DVCPKG_REFRESH_DEPS=ON`。Release 使用
-`win-x64-release` 预设。顶层 `CMakeLists.txt` 读取 `.version` 并在配置阶段生成
+首次配置会按 `vcpkg.json` 自动安装依赖到 `build/win-x64-debug/vcpkg_installed`。已安装
+状态存在且 `vcpkg.json` 内容未变化时，配置会输出 `vcpkg dependencies unchanged, skipping install`
+并跳过安装；overlay 内容变化不会单独触发重装，需要重新安装时直接删除对应的 `build`
+目录即可。未设置 `VCPKG_ROOT` 或 `.vcpkg-root` 时不会强制使用 vcpkg，可在外部工具链或
+系统依赖下自行配置。vcpkg 清单默认位于仓库根目录，也可通过 `-DVCPKG_MANIFEST_DIR=<目录>`
+指定其它位置。Release 使用 `win-x64-release` 预设。顶层 `CMakeLists.txt` 读取 `.version` 并在配置阶段生成
 `build/<preset>/generated/guiprobe_version.h`，不会改动工作树。
 
 如果希望运行 `e2e`，请让 CMake 找到带 Pillow 的 Python 3.10+，或者在配置前把
