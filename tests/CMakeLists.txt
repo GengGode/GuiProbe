@@ -42,3 +42,17 @@ if(Python3_Interpreter_FOUND)
 else()
     message(WARNING "Python 3.10+ was not found; e2e test is not registered")
 endif()
+
+add_executable(standalone_off_test standalone_off.cpp standalone_off_helper.cpp)
+set_cxx_compile_options(standalone_off_test)
+target_compile_definitions(standalone_off_test PRIVATE GUIPROBE_ENABLE=0)
+target_link_libraries(standalone_off_test PRIVATE guiprobe.interface glad::glad opengl32 user32 gdi32)
+add_test(NAME standalone_off COMMAND standalone_off_test)
+set_tests_properties(standalone_off PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+
+add_executable(standalone_on_test standalone_on.cpp standalone_on_helper.cpp)
+set_cxx_compile_options(standalone_on_test)
+target_link_libraries(standalone_on_test PRIVATE guiprobe.runtime guiprobe.client glad::glad)
+add_test(NAME standalone_on COMMAND standalone_on_test)
+set_tests_properties(standalone_on PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
+    ENVIRONMENT "GUIPROBE_REGISTRY_DIR=${CMAKE_CURRENT_BINARY_DIR}/standalone-registry")
