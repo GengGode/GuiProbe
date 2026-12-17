@@ -9,13 +9,12 @@
 #
 # 如果既没有 .vcpkg-root 也没有环境变量 VCPKG_ROOT，本脚本不做任何事：
 # 不选择工具链，也不请求安装依赖。
-# 在 project() 和所有 find_package() 成功之后调用 vcpkg_record_dependencies()，
-# 下次配置时如果 vcpkg.json 没有变化，就可以跳过 vcpkg install。
+# 只需要 include 本脚本即可，不需要在 project() 之后调用其它函数。
+# 本次配置需要安装依赖时，会先把当前 vcpkg.json 的内容记录到构建目录；
+# 下次配置时如果已安装状态存在且 vcpkg.json 没有变化，就跳过 vcpkg install。
 #
 # 注意：CMAKE_*、VCPKG_*、ENV{...} 是 CMake 和 vcpkg 规定的名字，
 # 大小写和拼写必须保持原样，下面的自定义变量和函数使用小写蛇形命名。
-
-set(vcpkg_active OFF)
 
 # 读取配置文件的第一行，并去掉首尾空白。
 function(vcpkg_read_first_line config_path result_variable)
@@ -39,8 +38,6 @@ else()
 endif()
 
 if(local_vcpkg_root OR (DEFINED ENV{VCPKG_ROOT} AND NOT "$ENV{VCPKG_ROOT}" STREQUAL ""))
-    set(vcpkg_active ON)
-
     # 目标依赖使用的 triplet；未指定时默认使用静态库加动态运行库的版本。
     vcpkg_read_first_line("${CMAKE_CURRENT_SOURCE_DIR}/.vcpkg-target-triplet" target_triplet_from_file)
     if(target_triplet_from_file)
@@ -87,9 +84,10 @@ if(local_vcpkg_root OR (DEFINED ENV{VCPKG_ROOT} AND NOT "$ENV{VCPKG_ROOT}" STREQ
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${manifest_file}")
     endif()
 
-    # 如果已安装的目录存在，并且 vcpkg.json 的内容与上次成功安装后记录的一致，
-    # 就不再调用 vcpkg install。overlay 内容不参与比较，修改 overlay 后需要删除
-    # 构建目录来重新安装。
+    # 如果已安装的目录存在，并且 vcpkg.json 的内容与上次配置记录的一致，就不再调用
+    # vcpkg install。清单是在准备安装时记录的，安装是否完成要到下次配置时通过
+    # 已安装状态和 triplet 目录来判断，这是可接受的延迟检测。
+    # overlay 内容不参与比较，修改 overlay 后需要删除构建目录来重新安装。
     set(vcpkg_install ON)
     if(EXISTS "${install_state_file}"
        AND EXISTS "${install_status_file}"
@@ -105,17 +103,9 @@ if(local_vcpkg_root OR (DEFINED ENV{VCPKG_ROOT} AND NOT "$ENV{VCPKG_ROOT}" STREQ
     set(VCPKG_MANIFEST_INSTALL "${vcpkg_install}" CACHE BOOL "配置时自动安装清单依赖" FORCE)
     if(vcpkg_install)
         file(REMOVE "${install_state_file}")
+        if(EXISTS "${manifest_file}")
+            file(READ "${manifest_file}" current_manifest)
+            file(WRITE "${install_state_file}" "${current_manifest}")
+        endif()
     endif()
 endif()
-
-# 在 project() 和所有 find_package() 成功之后调用。
-function(vcpkg_record_dependencies)
-    if(NOT vcpkg_active)
-        return()
-    endif()
-    if(vcpkg_install AND EXISTS "${manifest_file}" AND EXISTS "${install_status_file}")
-        file(READ "${manifest_file}" current_manifest)
-        file(WRITE "${install_state_file}" "${current_manifest}")
-        message(STATUS "已记录 vcpkg 依赖安装状态：${install_state_file}")
-    endif()
-endfunction()
