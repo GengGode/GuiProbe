@@ -1,0 +1,1856 @@
+// 由 runtime_visualizer.md 第 2 节声明与 runtime_visualizer_impl.md 的全部 C++ 代码块组合生成
+
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+
+struct runtime_visualizer
+{
+    // 初始化时选定，运行中不切换
+    enum class surface_mode
+    {
+        window,     // 独立窗口或嵌入式子窗口
+        texture     // 离屏共享纹理
+    };
+
+    enum class cursor_shape
+    {
+        arrow,          // 默认箭头
+        text_input,     // 文本输入
+        crosshair,      // 十字
+        hand,           // 手形
+        resize_all,     // 全方向移动
+        resize_ns,      // 上下缩放
+        resize_ew,      // 左右缩放
+        resize_nesw,    // 右上左下缩放
+        resize_nwse,    // 左上右下缩放
+        not_allowed,    // 禁止
+        hidden          // 隐藏
+    };
+
+    // 只在本实例的渲染上下文中使用，不假定默认帧缓冲为渲染目标
+    struct frame_target
+    {
+        unsigned int framebuffer = 0;
+        int width = 0;
+        int height = 0;
+    };
+
+    runtime_visualizer();
+    ~runtime_visualizer();
+    runtime_visualizer(const runtime_visualizer&) = delete;
+    runtime_visualizer& operator=(const runtime_visualizer&) = delete;
+
+    // ---- 生命周期 ----
+
+    // 纹理模式要求调用线程已绑定宿主 OpenGL 上下文
+    // 同步等待时返回初始化结果；异步时返回启动结果，后续失败记录日志
+    bool initialize(surface_mode mode = surface_mode::window,
+                    bool sync_wait = true);
+
+    // 主动停止并等待内部线程退出，可重复调用
+    void destroy();
+
+    // 仅等待自然退出，不主动停止
+    void wait_exit();
+
+    // 运行中不等于初始化已完成
+    bool running() const;
+
+    // ---- 窗口与渲染区域 ----
+    // 父窗口、矩形、显隐可在初始化前设置，运行中异步生效
+
+    // 仅窗口模式：传入 HWND 或 X11 窗口标识，空指针表示独立窗口
+    void set_parent_window(void* parent_window);
+
+    // 单位为物理像素，独立窗口使用屏幕坐标，子窗口使用父客户区坐标
+    // 宽高为渲染区域尺寸，纹理模式忽略位置，宽高非正时暂停出帧
+    void set_rect(int x, int y, int width, int height);
+
+    // 纹理模式隐藏时暂停发布，保留最后一帧
+    void set_visible(bool visible);
+
+    // 仅独立窗口，返回前拷贝 UTF-8 标题
+    void set_title(const char* title);
+
+    // 仅窗口模式，请求键盘焦点
+    void set_focus();
+
+    // 窗口模式更新系统光标，纹理模式通知宿主
+    void set_cursor_shape(cursor_shape shape);
+
+    // 仅纹理模式；窗口模式自动获取系统缩放比例
+    void set_display_scale(float scale);
+
+    // ---- 任务与重绘 ----
+    // 以下接口可从任意线程调用
+
+    // 多次请求可合并，在渲染回调中再次请求可持续出帧
+    void request_redraw();
+
+    // 纹理模式的宿主帧信号，非阻塞，不强制重绘静止画面
+    void host_frame();
+
+    // 仅窗口模式，在事件线程执行，不用于耗时工作
+    void enqueue_event(std::function<void()> func);
+
+    // 投递任务并唤醒渲染线程
+    void enqueue_render(std::function<void()> func);
+
+    // ---- 生命周期与渲染回调 ----
+    // 所有回调在初始化前注册，在渲染线程执行
+
+    // 上下文及内部资源就绪后调用
+    void register_initialize(std::function<void()> func);
+
+    // 开启 ImGui 时在 NewFrame 和 Render 之间调用
+    void register_render(std::function<void(const frame_target& target)> func);
+
+    // 释放上下文之前调用，允许清理用户的 OpenGL 资源
+    void register_destroy(std::function<void()> func);
+
+    // 窗口交换缓冲或共享纹理发布后通知，不表示宿主已消费
+    void register_frame_ready(std::function<void()> func);
+
+    // 渲染尺寸已由内部更新，回调仅作通知
+    void register_resize(std::function<void(int width, int height)> func);
+
+    // 仅独立窗口：返回真允许关闭，返回假取消，默认允许
+    void register_close(std::function<bool()> func);
+
+    // 通知纹理模式宿主更新光标
+    void register_cursor_shape(std::function<void(cursor_shape shape)> func);
+
+    // ---- 输入回调 ----
+    // 坐标原点在渲染区域左上角，单位为物理像素
+    // 按键、鼠标按钮、动作和修饰键取值与 GLFW 一致，不依赖 GLFW
+    // 动作：0 释放，1 按下，2 重复；鼠标：0 左键，1 右键，2 中键
+
+    void register_mouse_button(
+        std::function<void(int button, int action, double x, double y, int mods)> func);
+    void register_cursor_pos(std::function<void(double x, double y)> func);
+    void register_cursor_enter(std::function<void(bool entered)> func);
+    void register_scroll(std::function<void(double dx, double dy, int mods)> func);
+    void register_key(
+        std::function<void(int key, int scancode, int action, int mods)> func);
+
+    // 字符为 Unicode 码点
+    void register_char(std::function<void(unsigned int codepoint)> func);
+    void register_focus(std::function<void(bool focused)> func);
+
+    // 路径使用 UTF-8，指针仅在回调期间有效
+    void register_drop(
+        std::function<void(int count, const char* const* paths, double x, double y)> func);
+
+    // ---- 输入投递 ----
+    // 两种模式均支持任意线程异步投递，纹理模式由宿主转发
+
+    void post_mouse_button(int button, int action, double x, double y, int mods);
+    void post_cursor_pos(double x, double y);
+    void post_cursor_enter(bool entered);
+    void post_scroll(double dx, double dy, int mods);
+    void post_key(int key, int scancode, int action, int mods);
+    void post_char(unsigned int codepoint);
+    void post_focus(bool focused);
+
+    // 返回前拷贝全部路径字符串
+    void post_drop(int count, const char* const* paths, double x, double y);
+
+    // ---- 状态查询 ----
+
+    // 任意线程查询；纹理模式或窗口无效时返回空指针
+    void* native_window() const;
+    float display_scale() const;
+
+    // 仅渲染线程访问，最近一次使用的目标
+    const frame_target& current_target() const;
+
+    // ---- 共享纹理 ----
+
+    // 静态工具，不存储帧数据。共享存储只有一个 64 位无符号整数
+    struct frame_slot
+    {
+        static constexpr std::uint64_t texture_mask = 0xFFFFFFFFull;
+        static constexpr std::uint64_t size_mask = 0x7FFFull;
+
+        static constexpr int width_shift = 32;
+        static constexpr int height_shift = 47;
+        static constexpr int state_shift = 62;
+
+        static constexpr std::uint64_t state_mask = 3ull << state_shift;
+        static constexpr std::uint64_t idle = 0;
+        static constexpr std::uint64_t current = 1ull << state_shift;
+        static constexpr std::uint64_t previous = 2ull << state_shift;
+
+        // 检查帧槽地址对齐及无锁 64 位原子操作支持
+        static bool supported(std::uint64_t* address) noexcept;
+
+        // 原子取得并占用最新帧，失败时不修改输出参数
+        static bool acquire(std::uint64_t* address, unsigned int& texture,
+                            int& width, int& height);
+
+        // 每次成功取得后恰好归还一次，调用前须确认 GPU 已用完纹理
+        static void release(std::uint64_t* address);
+    };
+
+    // 仅纹理模式，窗口模式返回空指针
+    // 位 0~31 为纹理名，32~46 为宽，47~61 为高，62~63 为消费状态
+    // 地址在对象析构前稳定；宿主只通过上述工具取得和归还帧
+    std::uint64_t* frame_slot_address() const;
+
+private:
+    struct impl_t;
+    std::unique_ptr<impl_t> impl;
+};
+
+#include <glad/glad.h>
+#include <spdlog/spdlog.h>
+#include <tbb/concurrent_queue.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <exception>
+#include <latch>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <windowsx.h>
+#include <shellapi.h>
+#include <dwmapi.h>
+#else
+#include <GL/glx.h>
+#include <X11/Xatom.h>
+#include <X11/Xutil.h>
+#include <X11/XKBlib.h>
+#include <X11/keysym.h>
+#include <X11/cursorfont.h>
+#include <cerrno>
+#include <cstdlib>
+#include <poll.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
+#endif
+
+inline bool runtime_visualizer::frame_slot::supported(std::uint64_t* p) noexcept
+{
+    using ref = std::atomic_ref<std::uint64_t>;
+    if (!p || reinterpret_cast<std::uintptr_t>(p) % ref::required_alignment)
+        return false;
+    return ref::is_always_lock_free || ref(*p).is_lock_free();
+}
+
+inline bool runtime_visualizer::frame_slot::acquire(
+    std::uint64_t* p, unsigned int& texture, int& width, int& height)
+{
+    // 只接受已经通过初始化检查、且仍在有效期内的帧槽地址
+    if (!p)
+        return false;
+    std::atomic_ref<std::uint64_t> word(*p);
+    auto v = word.load(std::memory_order_acquire);
+    while ((v & texture_mask) != 0 && (v & state_mask) == idle)
+    {
+        if (word.compare_exchange_weak(v, v | current, std::memory_order_acq_rel,
+                                       std::memory_order_acquire))
+        {
+            texture = static_cast<unsigned int>(v & texture_mask);
+            width = static_cast<int>((v >> width_shift) & size_mask);
+            height = static_cast<int>((v >> height_shift) & size_mask);
+            return true;
+        }
+    }
+    return false;
+}
+
+inline void runtime_visualizer::frame_slot::release(std::uint64_t* p)
+{
+    // 必须与成功的取得一一配对；这里只清状态，不写回旧纹理名
+    if (p)
+        std::atomic_ref<std::uint64_t>(*p).fetch_and(~state_mask, std::memory_order_release);
+}
+
+
+struct runtime_visualizer::impl_t
+{
+    using task = std::function<void()>;
+    using word_ref = std::atomic_ref<std::uint64_t>;
+    using fs = frame_slot;
+    runtime_visualizer& api;
+    explicit impl_t(runtime_visualizer& owner) : api(owner) {}
+
+    struct callbacks
+    {
+        task init, fini, ready;
+        std::function<void(const frame_target&)> draw;
+        std::function<void(int, int)> resize;
+        std::function<bool()> close;
+        std::function<void(cursor_shape)> shape;
+        std::function<void(int, int, double, double, int)> button;
+        std::function<void(double, double)> motion;
+        std::function<void(bool)> enter, focus;
+        std::function<void(double, double, int)> scroll;
+        std::function<void(int, int, int, int)> key;
+        std::function<void(unsigned int)> text;
+        std::function<void(int, const char* const*, double, double)> drop;
+    } cb;
+
+    struct config
+    {
+        void* parent = nullptr;
+        int x = 0, y = 0, w = 800, h = 600;
+        bool visible = true;
+        std::string title = "OpenGL";
+        cursor_shape cursor = cursor_shape::arrow;
+        float scale = 1.0f;
+        bool shown() const { return visible && w > 0 && h > 0; }
+    } cfg;
+    enum class change { parent, rect, visible, title, cursor, scale };
+    std::mutex setup;
+    bool started = false;
+    std::atomic<bool> live{false}, texture{false}, render_done{false};
+    std::atomic<void*> native{nullptr};
+    std::atomic<float> dpi{1.0f};
+    std::thread worker;
+    std::latch initialized{1};
+    std::atomic_flag signaled = ATOMIC_FLAG_INIT;
+    bool init_ok = false;
+    tbb::concurrent_queue<task> events, tasks;
+    enum : unsigned { work = 1, redraw = 2, tick = 4, animation = 8 };
+    std::atomic<unsigned> pending{0};
+    inline static thread_local impl_t* drawing = nullptr;
+    alignas(word_ref::required_alignment) std::uint64_t published_slot = 0;
+
+    // 下列输入、尺寸和绘制状态只在渲染线程访问
+    int width = 0, height = 0;
+    bool visible = false;
+    frame_target target{};
+    double mouse_x = 0, mouse_y = 0;
+    std::unordered_map<int, int> keys;
+    std::unordered_map<int, bool> buttons;
+    std::atomic<bool> closing{false};
+
+    static void require(bool ok, const char* message)
+    {
+        if (!ok)
+            throw std::runtime_error(message);
+    }
+
+    void complete(bool ok)
+    {
+        if (!signaled.test_and_set())
+        {
+            init_ok = ok;
+            initialized.count_down();
+        }
+    }
+
+    void wake(unsigned bits)
+    {
+        pending.fetch_or(bits, std::memory_order_release);
+        pending.notify_one();
+    }
+
+    void stop()
+    {
+        live.store(false);
+        wake(work);
+        if (!texture)
+            wake_event();
+    }
+
+    void push(task f, bool dirty = true)
+    {
+        if (!f || !live)
+            return;
+        tasks.push(std::move(f));
+        wake(dirty ? work | redraw : work);
+    }
+
+    void event(task f)
+    {
+        if (!f || !live || texture)
+            return;
+        events.push(std::move(f));
+        wake_event();
+    }
+
+    // 限制单批任务数量，避免持续涌入的输入饿死绘制或消息泵
+    void drain(tbb::concurrent_queue<task>& q, bool render_side)
+    {
+        task f;
+        for (int i = 0; i < 256 && live && q.try_pop(f); ++i)
+            f();
+        if (!q.empty())
+        {
+            if (render_side) wake(work | redraw);
+            else wake_event();
+        }
+    }
+
+    void size(int w, int h, bool show)
+    {
+        visible = show && w > 0 && h > 0;
+        if (width == w && height == h)
+            return;
+        width = w;
+        height = h;
+        if (cb.resize) cb.resize(w, h);
+    }
+
+    void window_size(int w, int h, bool show)
+    {
+        push([this, w, h, show] { size(w, h, show); });
+    }
+
+    template<class F>
+    void configure(change what, F apply)
+    {
+        std::lock_guard lock(setup);
+        if (!started)
+        {
+            apply(cfg);
+            return;
+        }
+        if (texture)
+        {
+            if (what == change::parent || what == change::title)
+                return;
+            push([this, what, apply = std::move(apply)] {
+                apply(cfg);
+                if (what == change::scale) dpi.store(cfg.scale);
+                if (what == change::cursor && cb.shape) cb.shape(cfg.cursor);
+                if (what == change::rect || what == change::visible)
+                    size(cfg.w, cfg.h, cfg.shown());
+            });
+        }
+        else if (what != change::scale)
+        {
+            event([this, what, apply = std::move(apply)] {
+                apply(cfg);
+                apply_window(what);
+            });
+        }
+    }
+
+    void close_request()
+    {
+        if (cfg.parent || closing.exchange(true))
+            return;
+        push([this] {
+            if (!cb.close || cb.close()) stop();
+            else closing.store(false);
+        }, false);
+    }
+
+    void cancel_input(bool keyboard)
+    {
+        for (auto [button, down] : buttons)
+            if (down && cb.button) cb.button(button, 0, mouse_x, mouse_y, 0);
+        buttons.clear();
+        if (!keyboard) return;
+        for (auto [key, scan] : keys)
+            if (cb.key) cb.key(key, scan, 0, 0);
+        keys.clear();
+    }
+
+    void files(std::vector<std::string> paths, double x, double y)
+    {
+        push([this, paths = std::move(paths), x, y] {
+            if (!cb.drop) return;
+            std::vector<const char*> pointers;
+            for (const auto& path : paths) pointers.push_back(path.c_str());
+            cb.drop(static_cast<int>(pointers.size()), pointers.data(), x, y);
+        });
+    }
+
+
+    struct image
+    {
+        GLuint fbo = 0, color = 0, depth = 0;
+        int w = 0, h = 0;
+
+        // 资源池必须在上下文解绑前清空
+        ~image()
+        {
+            if (fbo) glDeleteFramebuffers(1, &fbo);
+            if (depth) glDeleteRenderbuffers(1, &depth);
+            if (color) glDeleteTextures(1, &color);
+        }
+
+        void allocate(int x, int y)
+        {
+            w = x;
+            h = y;
+            glGenTextures(1, &color);
+            glBindTexture(GL_TEXTURE_2D, color);
+            glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            glGenRenderbuffers(1, &depth);
+            glBindRenderbuffer(GL_RENDERBUFFER, depth);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+            glBindRenderbuffer(GL_RENDERBUFFER, 0);
+            glGenFramebuffers(1, &fbo);
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+            require(fbo && color && depth &&
+                    glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE,
+                    "创建渲染目标失败");
+        }
+    };
+
+    std::vector<std::unique_ptr<image>> pool;
+    image* published = nullptr;
+    image* retained = nullptr;
+    int max_extent = 0;
+
+    image& writable()
+    {
+        if (retained && (word_ref(published_slot).load(std::memory_order_acquire)
+                         & fs::state_mask) != fs::previous)
+            retained = nullptr;
+
+        auto it = std::find_if(pool.begin(), pool.end(), [this](const auto& p) {
+            return p.get() != published && p.get() != retained;
+        });
+        if (it == pool.end())
+        {
+            pool.emplace_back();
+            it = pool.end() - 1;
+        }
+        if (!*it || (*it)->w != width || (*it)->h != height)
+        {
+            auto next = std::make_unique<image>();
+            next->allocate(width, height);
+            *it = std::move(next);
+        }
+        return **it;
+    }
+
+    static void finish_writes()
+    {
+        GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        require(fence != nullptr, "创建生产端栅栏失败");
+        glFlush();
+        GLenum result;
+        do
+        {
+            result = glClientWaitSync(fence, 0, 5'000'000);
+        } while (result == GL_TIMEOUT_EXPIRED);
+        glDeleteSync(fence);
+        require(result == GL_ALREADY_SIGNALED || result == GL_CONDITION_SATISFIED,
+                "等待生产端栅栏失败");
+    }
+
+    void publish(image& next)
+    {
+        finish_writes();
+        const auto payload = std::uint64_t(next.color)
+                           | (std::uint64_t(next.w) << fs::width_shift)
+                           | (std::uint64_t(next.h) << fs::height_shift);
+        word_ref word(published_slot);
+        auto old = word.load(std::memory_order_acquire);
+        for (;;)
+        {
+            const auto state = old & fs::state_mask;
+            require(state != fs::state_mask, "帧槽状态非法");
+            image* keep = state == fs::current ? published
+                        : state == fs::previous ? retained : nullptr;
+            require(state == fs::idle || keep, "帧槽与纹理资源不一致");
+            const auto desired = payload | (keep ? fs::previous : fs::idle);
+            if (word.compare_exchange_weak(old, desired, std::memory_order_acq_rel,
+                                           std::memory_order_acquire))
+            {
+                retained = keep;
+                published = &next;
+                return;
+            }
+            // 可能刚好发生了取得或归还，用更新后的状态重新决定保留哪一张
+        }
+    }
+
+    void retire()
+    {
+        if (texture)
+        {
+            word_ref word(published_slot);
+            auto old = word.load(std::memory_order_acquire);
+            while (old)
+            {
+                if ((old & fs::state_mask) != fs::idle)
+                {
+                    // 异常退出时仍不能删除宿主在用的纹理，宿主必须独立完成归还
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    old = word.load(std::memory_order_acquire);
+                    continue;
+                }
+                if (word.compare_exchange_weak(old, 0, std::memory_order_acq_rel,
+                                               std::memory_order_acquire))
+                    break;
+            }
+        }
+        published = retained = nullptr;
+        target = {};
+        pool.clear();
+    }
+
+    void frame()
+    {
+        if (!visible || !cb.draw || (!texture && !native.load()))
+            return;
+        if (width > max_extent || height > max_extent)
+        {
+            SPDLOG_ERROR("渲染尺寸 {}×{} 超出上限 {}", width, height, max_extent);
+            return;
+        }
+#ifdef _WIN32
+        if (FAILED(DwmFlush()))
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+#endif
+        image& out = writable();
+        target = {out.fbo, width, height};
+        glBindFramebuffer(GL_FRAMEBUFFER, out.fbo);
+        glViewport(0, 0, width, height);
+        glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDepthMask(GL_TRUE);
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        cb.draw(target);
+        if (!live) return;
+        glBindFramebuffer(GL_FRAMEBUFFER, out.fbo);
+        glDisable(GL_SCISSOR_TEST);
+        if (texture)
+            publish(out);
+        else
+        {
+            if (!native.load()) return;
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+            glReadBuffer(GL_COLOR_ATTACHMENT0);
+            glDrawBuffer(GL_BACK);
+            glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
+                              GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            swap();
+        }
+        if (cb.ready) cb.ready();
+    }
+
+
+#ifdef _WIN32
+    HANDLE signal = nullptr;
+    HWND hwnd = nullptr;
+    HDC dc = nullptr;
+    HGLRC context = nullptr;
+    PIXELFORMATDESCRIPTOR format{};
+    int pixel_format = 0;
+    std::wstring class_name;
+    bool tracking = false;
+    unsigned held = 0, surrogate = 0;
+
+    ~impl_t() { if (signal) CloseHandle(signal); }
+
+    void make_signal()
+    {
+        signal = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        require(signal != nullptr, "创建事件线程唤醒对象失败");
+    }
+    void wake_event() { if (signal) SetEvent(signal); }
+
+    static void* proc(const char* name)
+    {
+        auto p = wglGetProcAddress(name);
+        auto n = reinterpret_cast<std::intptr_t>(p);
+        if (n >= -1 && n <= 3)
+            p = GetProcAddress(GetModuleHandleW(L"opengl32.dll"), name);
+        return reinterpret_cast<void*>(p);
+    }
+
+    static HGLRC create_gl(HDC device, HGLRC shared)
+    {
+        using create_fn = HGLRC(WINAPI*)(HDC, HGLRC, const int*);
+        auto create = reinterpret_cast<create_fn>(proc("wglCreateContextAttribsARB"));
+        if (!create) return nullptr;
+        // 主版本、次版本、核心配置
+        const int attrs[] = {0x2091, 4, 0x2092, 3, 0x9126, 1, 0};
+        return create(device, shared, attrs);
+    }
+
+    void share()
+    {
+        HDC host = wglGetCurrentDC();
+        HGLRC gl = wglGetCurrentContext();
+        require(host && gl, "当前线程未绑定宿主 WGL 上下文");
+        pixel_format = GetPixelFormat(host);
+        require(pixel_format && DescribePixelFormat(host, pixel_format, sizeof(format), &format),
+                "读取宿主像素格式失败");
+        context = create_gl(host, gl);
+        require(context != nullptr, "创建 WGL 共享上下文失败");
+    }
+
+    static std::wstring wide(const std::string& text)
+    {
+        if (text.empty()) return {};
+        int n = MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), nullptr, 0);
+        std::wstring out(n, L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), out.data(), n);
+        return out;
+    }
+
+    void create_surface()
+    {
+        bool off = texture.load();
+        auto parent = static_cast<HWND>(cfg.parent);
+        require(off || !parent || IsWindow(parent), "父窗口无效");
+        class_name = L"rv_" + std::to_wstring(reinterpret_cast<std::uintptr_t>(this));
+        WNDCLASSW wc{};
+        wc.style = CS_OWNDC;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpfnWndProc = off ? DefWindowProcW : wndproc;
+        wc.lpszClassName = class_name.c_str();
+        require(RegisterClassW(&wc) != 0, "注册窗口类失败");
+        DWORD style = off ? WS_POPUP : (parent ? WS_CHILD : WS_OVERLAPPEDWINDOW);
+        hwnd = CreateWindowExW(WS_EX_NOPARENTNOTIFY, wc.lpszClassName, L"",
+                               style | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+                               0, 0, 1, 1, off ? HWND_MESSAGE : parent,
+                               nullptr, wc.hInstance, this);
+        require(hwnd != nullptr, "创建原生窗口失败");
+        dc = GetDC(hwnd);
+        require(dc != nullptr, "获取窗口设备上下文失败");
+        if (!off)
+        {
+            format.nSize = sizeof(format);
+            format.nVersion = 1;
+            format.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+            format.iPixelType = PFD_TYPE_RGBA;
+            format.cColorBits = 32;
+            format.cAlphaBits = 8;
+            pixel_format = ChoosePixelFormat(dc, &format);
+        }
+        require(pixel_format && SetPixelFormat(dc, pixel_format, &format), "设置像素格式失败");
+        if (off) return;
+
+        HGLRC temp = wglCreateContext(dc);
+        require(temp != nullptr, "创建临时 WGL 上下文失败");
+        if (wglMakeCurrent(dc, temp))
+        {
+            context = create_gl(dc, nullptr);
+            wglMakeCurrent(nullptr, nullptr);
+        }
+        wglDeleteContext(temp);
+        require(context != nullptr, "创建 OpenGL 4.3 核心上下文失败");
+        native.store(hwnd);
+        DragAcceptFiles(hwnd, TRUE);
+        apply_window(change::title);
+        apply_window(change::rect);
+    }
+
+    void bind()
+    {
+        require(wglMakeCurrent(dc, context) != FALSE, "绑定 WGL 上下文失败");
+        using interval_fn = BOOL(WINAPI*)(int);
+        if (!texture)
+            if (auto interval = reinterpret_cast<interval_fn>(proc("wglSwapIntervalEXT")))
+                interval(0);
+    }
+    void unbind() { wglMakeCurrent(nullptr, nullptr); }
+    void swap() { require(SwapBuffers(dc) != FALSE, "窗口交换缓冲失败"); }
+
+    void dispose()
+    {
+        native.store(nullptr);
+        if (context) wglDeleteContext(context);
+        context = nullptr;
+        if (hwnd && IsWindow(hwnd))
+        {
+            if (dc) ReleaseDC(hwnd, dc);
+            ShowWindow(hwnd, SW_HIDE);
+            if (!texture && GetParent(hwnd)) SetParent(hwnd, nullptr);
+            DestroyWindow(hwnd);
+        }
+        dc = nullptr;
+        hwnd = nullptr;
+        if (!class_name.empty())
+            UnregisterClassW(class_name.c_str(), GetModuleHandleW(nullptr));
+    }
+
+    void cursor()
+    {
+        // 系统光标资源编号按公开枚举顺序排列
+        static constexpr int ids[] = {32512, 32513, 32515, 32649, 32646,
+                                      32645, 32644, 32643, 32642, 32648, 0};
+        int id = ids[static_cast<unsigned>(cfg.cursor)];
+        SetCursor(id ? LoadCursorW(nullptr, MAKEINTRESOURCEW(id)) : nullptr);
+    }
+    void focus_window() { if (native.load()) SetFocus(hwnd); }
+
+    void report_size()
+    {
+        RECT r{};
+        if (!GetClientRect(hwnd, &r)) return;
+        dpi.store(float(GetDpiForWindow(hwnd)) / 96.0f);
+        window_size(r.right, r.bottom, cfg.shown() && !IsIconic(hwnd));
+    }
+
+    void apply_window(change what)
+    {
+        if (!native.load()) return;
+        if (what == change::title)
+        {
+            if (!cfg.parent) SetWindowTextW(hwnd, wide(cfg.title).c_str());
+            return;
+        }
+        if (what == change::cursor)
+        {
+            if (tracking) cursor();
+            return;
+        }
+        if (what == change::visible)
+        {
+            ShowWindow(hwnd, cfg.shown() ? SW_SHOWNOACTIVATE : SW_HIDE);
+            report_size();
+            return;
+        }
+        DWORD style = (cfg.parent ? WS_CHILD : WS_OVERLAPPEDWINDOW)
+                    | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+        if (what == change::parent)
+        {
+            auto parent = static_cast<HWND>(cfg.parent);
+            require(!parent || IsWindow(parent), "切换目标父窗口无效");
+            ShowWindow(hwnd, SW_HIDE);
+            if (parent) SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+            SetLastError(0);
+            auto old = SetParent(hwnd, parent);
+            require(old || GetLastError() == 0, "切换父窗口失败");
+            if (!parent) SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+            apply_window(change::title);
+        }
+        RECT r{0, 0, std::max(cfg.w, 1), std::max(cfg.h, 1)};
+        if (!cfg.parent)
+            AdjustWindowRectExForDpi(&r, style, FALSE, WS_EX_NOPARENTNOTIFY, GetDpiForWindow(hwnd));
+        SetWindowPos(hwnd, nullptr, cfg.x, cfg.y, r.right - r.left, r.bottom - r.top,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED |
+                     (cfg.shown() ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+        report_size();
+    }
+
+    static int mods()
+    {
+        auto down = [](int v) { return (GetKeyState(v) & 0x8000) != 0; };
+        return down(VK_SHIFT) | (down(VK_CONTROL) << 1) | (down(VK_MENU) << 2)
+             | ((down(VK_LWIN) || down(VK_RWIN)) << 3);
+    }
+
+    static int keycode(int v, int scan)
+    {
+        if ((v >= 'A' && v <= 'Z') || (v >= '0' && v <= '9') || v == ' ') return v;
+        if (v >= VK_F1 && v <= VK_F24) return 290 + v - VK_F1;
+        if (v >= VK_NUMPAD0 && v <= VK_NUMPAD9) return 320 + v - VK_NUMPAD0;
+        bool ext = (scan & 256) != 0;
+        if (v == VK_RETURN && ext) return 335;
+        if (v == VK_SHIFT) return (scan & 255) == 54 ? 344 : 340;
+        if (v == VK_CONTROL) return ext ? 345 : 341;
+        if (v == VK_MENU) return ext ? 346 : 342;
+        static constexpr int map[][2] = {
+            {VK_ESCAPE,256},{VK_RETURN,257},{VK_TAB,258},{VK_BACK,259},
+            {VK_INSERT,260},{VK_DELETE,261},{VK_RIGHT,262},{VK_LEFT,263},
+            {VK_DOWN,264},{VK_UP,265},{VK_PRIOR,266},{VK_NEXT,267},{VK_HOME,268},
+            {VK_END,269},{VK_CAPITAL,280},{VK_SCROLL,281},{VK_NUMLOCK,282},
+            {VK_SNAPSHOT,283},{VK_PAUSE,284},{VK_DECIMAL,330},{VK_DIVIDE,331},
+            {VK_MULTIPLY,332},{VK_SUBTRACT,333},{VK_ADD,334},{VK_LWIN,343},
+            {VK_RWIN,347},{VK_APPS,348},{VK_OEM_1,59},{VK_OEM_PLUS,61},
+            {VK_OEM_COMMA,44},{VK_OEM_MINUS,45},{VK_OEM_PERIOD,46},{VK_OEM_2,47},
+            {VK_OEM_3,96},{VK_OEM_4,91},{VK_OEM_5,92},{VK_OEM_6,93},{VK_OEM_7,39}
+        };
+        for (auto [vk, code] : map) if (vk == v) return code;
+        return -1;
+    }
+
+    void dropped(HDROP handle)
+    {
+        struct guard { HDROP h; ~guard() { DragFinish(h); } } release{handle};
+        POINT pt{};
+        DragQueryPoint(handle, &pt);
+        std::vector<std::string> paths;
+        UINT count = DragQueryFileW(handle, 0xffffffffu, nullptr, 0);
+        for (UINT i = 0; i < count; ++i)
+        {
+            UINT n = DragQueryFileW(handle, i, nullptr, 0);
+            std::wstring path(n + 1, L'\0');
+            DragQueryFileW(handle, i, path.data(), n + 1);
+            int len = WideCharToMultiByte(CP_UTF8, 0, path.data(), n, nullptr, 0, nullptr, nullptr);
+            std::string utf8(len, '\0');
+            WideCharToMultiByte(CP_UTF8, 0, path.data(), n, utf8.data(), len, nullptr, nullptr);
+            paths.push_back(std::move(utf8));
+        }
+        files(std::move(paths), pt.x, pt.y);
+    }
+
+    static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l)
+    {
+        if (msg == WM_NCCREATE)
+            SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(
+                reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams));
+        auto* s = reinterpret_cast<impl_t*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+        if (s && s->native.load())
+        {
+            try { return s->message(h, msg, w, l); }
+            catch (...) { SPDLOG_ERROR("窗口消息处理失败"); s->stop(); return 0; }
+        }
+        return DefWindowProcW(h, msg, w, l);
+    }
+
+    LRESULT message(HWND h, UINT msg, WPARAM w, LPARAM l)
+    {
+        switch (msg)
+        {
+        case WM_ERASEBKGND: return 1;
+        case WM_PAINT: ValidateRect(h, nullptr); api.request_redraw(); return 0;
+        case WM_CLOSE: close_request(); return 0;
+        case WM_DESTROY: native.store(nullptr); stop(); return 0;
+        case WM_SIZE: report_size(); return 0;
+        case WM_DPICHANGED:
+            if (!cfg.parent)
+            {
+                auto r = reinterpret_cast<RECT*>(l);
+                SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left,
+                             r->bottom - r->top, SWP_NOACTIVATE | SWP_NOZORDER);
+            }
+            report_size();
+            return 0;
+        case WM_SETCURSOR:
+            if (LOWORD(l) == HTCLIENT) { cursor(); return TRUE; }
+            break;
+        case WM_SETFOCUS: api.post_focus(true); return 0;
+        case WM_KILLFOCUS:
+            surrogate = held = 0;
+            if (GetCapture() == h) ReleaseCapture();
+            api.post_focus(false);
+            return 0;
+        case WM_MOUSEMOVE:
+            if (!tracking)
+            {
+                TRACKMOUSEEVENT t{sizeof(t), TME_LEAVE, h, 0};
+                tracking = TrackMouseEvent(&t) != FALSE;
+                api.post_cursor_enter(true);
+            }
+            api.post_cursor_pos(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+            return 0;
+        case WM_MOUSELEAVE: tracking = false; api.post_cursor_enter(false); return 0;
+        case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_RBUTTONDOWN: case WM_RBUTTONUP:
+        case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_XBUTTONDOWN: case WM_XBUTTONUP:
+        {
+            int b = msg <= WM_LBUTTONUP ? 0 : msg <= WM_RBUTTONUP ? 1 :
+                    msg <= WM_MBUTTONUP ? 2 : (GET_XBUTTON_WPARAM(w) == XBUTTON1 ? 3 : 4);
+            bool down = msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN ||
+                        msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN;
+            if (down)
+            {
+                SetFocus(h);
+                if (!held) SetCapture(h);
+                held |= 1u << b;
+            }
+            else held &= ~(1u << b);
+            api.post_mouse_button(b, down, GET_X_LPARAM(l), GET_Y_LPARAM(l), mods());
+            if (!held && GetCapture() == h) ReleaseCapture();
+            return b >= 3 ? TRUE : 0;
+        }
+        case WM_CAPTURECHANGED:
+            if (held) push([this] { cancel_input(false); });
+            held = 0;
+            return 0;
+        case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL:
+        {
+            double step = double(GET_WHEEL_DELTA_WPARAM(w)) / WHEEL_DELTA;
+            api.post_scroll(msg == WM_MOUSEHWHEEL ? step : 0, msg == WM_MOUSEWHEEL ? step : 0, mods());
+            return 0;
+        }
+        case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP:
+        {
+            int scan = (l >> 16) & 511;
+            int a = (msg == WM_KEYUP || msg == WM_SYSKEYUP) ? 0 : (l & (1u << 30)) ? 2 : 1;
+            api.post_key(keycode(int(w), scan), scan, a, mods());
+            break;
+        }
+        case WM_CHAR:
+        {
+            unsigned c = unsigned(w);
+            if (c >= 0xd800 && c <= 0xdbff) { surrogate = c; return 0; }
+            if (c >= 0xdc00 && c <= 0xdfff && surrogate)
+                c = 0x10000 + ((surrogate - 0xd800) << 10) + c - 0xdc00;
+            surrogate = 0;
+            api.post_char(c);
+            return 0;
+        }
+        case WM_DROPFILES: dropped(reinterpret_cast<HDROP>(w)); return 0;
+        }
+        return DefWindowProcW(h, msg, w, l);
+    }
+
+    void pump()
+    {
+        require(MsgWaitForMultipleObjectsEx(1, &signal, INFINITE, QS_ALLINPUT,
+                                            MWMO_INPUTAVAILABLE) != WAIT_FAILED,
+                "等待窗口消息失败");
+        MSG msg{};
+        for (int i = 0; i < 256 && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE); ++i)
+        {
+            if (msg.message == WM_QUIT) stop();
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+
+#else
+    Display* x = nullptr;
+    Display* gl = nullptr;
+    GLXContext context = nullptr;
+    GLXFBConfig config_id = nullptr;
+    GLXDrawable drawable = 0;
+    Window win = 0;
+    Colormap cmap = 0;
+    XIM im = nullptr;
+    XIC ic = nullptr;
+    int signal = -1, screen = 0;
+    bool mapped = false;
+    int client_w = 0, client_h = 0;
+    std::array<bool, 256> pressed{};
+    Atom wm_delete = 0, wm_protocols = 0;
+    struct drag_state
+    {
+        Atom enter, position, status, drop, finished, selection, uri, copy, property;
+        Window source = 0;
+        int x = 0, y = 0;
+    } drag{};
+
+    ~impl_t() { if (signal >= 0) ::close(signal); }
+
+    void make_signal()
+    {
+        signal = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+        require(signal >= 0, "创建事件线程唤醒描述符失败");
+    }
+    void wake_event()
+    {
+        if (signal < 0) return;
+        std::uint64_t one = 1;
+        while (::write(signal, &one, sizeof(one)) < 0 && errno == EINTR) {}
+    }
+
+    static void* proc(const char* name)
+    {
+        return reinterpret_cast<void*>(
+            glXGetProcAddressARB(reinterpret_cast<const GLubyte*>(name)));
+    }
+    bool extension(std::string_view name)
+    {
+        const char* ext = glXQueryExtensionsString(gl, screen);
+        if (!ext) return false;
+        return (" " + std::string(ext) + " ").find(" " + std::string(name) + " ")
+               != std::string::npos;
+    }
+
+    void create_gl(GLXContext shared)
+    {
+        using fn = GLXContext(*)(Display*, GLXFBConfig, GLXContext, Bool, const int*);
+        auto create = reinterpret_cast<fn>(proc("glXCreateContextAttribsARB"));
+        require(create && extension("GLX_ARB_create_context") &&
+                extension("GLX_ARB_create_context_profile"), "缺少 GLX 核心上下文扩展");
+        const int attrs[] = {0x2091, 4, 0x2092, 3, 0x9126, 1, None};
+        context = create(gl, config_id, shared, True, attrs);
+        require(context != nullptr, "创建 OpenGL 4.3 核心上下文失败");
+    }
+
+    void share()
+    {
+        gl = glXGetCurrentDisplay();
+        auto host = glXGetCurrentContext();
+        require(gl && host, "当前线程未绑定宿主 GLX 上下文");
+        int id = 0;
+        require(glXQueryContext(gl, host, GLX_SCREEN, &screen) == Success &&
+                glXQueryContext(gl, host, GLX_FBCONFIG_ID, &id) == Success && id > 0,
+                "读取宿主 GLX 配置失败");
+        int count = 0;
+        auto list = glXGetFBConfigs(gl, screen, &count);
+        for (int i = 0; list && i < count; ++i)
+        {
+            int number = 0, types = 0;
+            glXGetFBConfigAttrib(gl, list[i], GLX_FBCONFIG_ID, &number);
+            glXGetFBConfigAttrib(gl, list[i], GLX_DRAWABLE_TYPE, &types);
+            if (number == id && (types & GLX_PBUFFER_BIT)) config_id = list[i];
+        }
+        if (list) XFree(list);
+        require(config_id != nullptr, "宿主 GLX 配置不支持离屏缓冲");
+        create_gl(host);
+    }
+
+    Atom atom(const char* name) { return XInternAtom(x, name, False); }
+    Window parent_id() const
+    {
+        return cfg.parent ? static_cast<Window>(reinterpret_cast<std::uintptr_t>(cfg.parent))
+                          : RootWindow(x, screen);
+    }
+
+    void create_surface()
+    {
+        if (texture)
+        {
+            const int attrs[] = {GLX_PBUFFER_WIDTH, 1, GLX_PBUFFER_HEIGHT, 1, None};
+            drawable = glXCreatePbuffer(gl, config_id, attrs);
+            require(drawable != 0, "创建离屏缓冲失败");
+            return;
+        }
+        x = XOpenDisplay(nullptr);
+        require(x != nullptr, "打开事件连接失败");
+        screen = DefaultScreen(x);
+        gl = XOpenDisplay(DisplayString(x));
+        require(gl != nullptr, "打开渲染连接失败");
+        const int attrs[] = {GLX_X_RENDERABLE, True, GLX_DRAWABLE_TYPE, GLX_WINDOW_BIT,
+                             GLX_RENDER_TYPE, GLX_RGBA_BIT, GLX_DOUBLEBUFFER, True,
+                             GLX_RED_SIZE, 8, GLX_GREEN_SIZE, 8, GLX_BLUE_SIZE, 8,
+                             GLX_SAMPLE_BUFFERS, 0, None};
+        int count = 0;
+        auto list = glXChooseFBConfig(gl, screen, attrs, &count);
+        if (list && count) config_id = list[0];
+        if (list) XFree(list);
+        require(config_id != nullptr, "没有可用的 GLX 窗口配置");
+        create_gl(nullptr);
+        auto vi = glXGetVisualFromFBConfig(gl, config_id);
+        require(vi != nullptr, "找不到 GLX 窗口视觉格式");
+        XVisualInfo query{};
+        query.visualid = vi->visualid;
+        XFree(vi);
+        vi = XGetVisualInfo(x, VisualIDMask, &query, &count);
+        require(vi != nullptr, "事件连接无法匹配窗口视觉格式");
+        cmap = XCreateColormap(x, RootWindow(x, screen), vi->visual, AllocNone);
+        XSetWindowAttributes a{};
+        a.colormap = cmap;
+        a.border_pixel = 0;
+        a.event_mask = ExposureMask | StructureNotifyMask | FocusChangeMask |
+                       PointerMotionMask | ButtonPressMask | ButtonReleaseMask |
+                       KeyPressMask | KeyReleaseMask | EnterWindowMask | LeaveWindowMask;
+        win = XCreateWindow(x, parent_id(), cfg.x, cfg.y, std::max(cfg.w, 1), std::max(cfg.h, 1),
+                            0, vi->depth, InputOutput, vi->visual,
+                            CWColormap | CWBorderPixel | CWEventMask, &a);
+        XFree(vi);
+        require(win != 0, "创建 X11 窗口失败");
+        drawable = win;
+        wm_delete = atom("WM_DELETE_WINDOW");
+        wm_protocols = atom("WM_PROTOCOLS");
+        XSetWMProtocols(x, win, &wm_delete, 1);
+        drag = {atom("XdndEnter"), atom("XdndPosition"), atom("XdndStatus"),
+                atom("XdndDrop"), atom("XdndFinished"), atom("XdndSelection"),
+                atom("text/uri-list"), atom("XdndActionCopy"), atom("_RV_DROP")};
+        unsigned long version = 5;
+        XChangeProperty(x, win, atom("XdndAware"), XA_ATOM, 32, PropModeReplace,
+                        reinterpret_cast<unsigned char*>(&version), 1);
+        Bool detectable = False;
+        XkbSetDetectableAutoRepeat(x, True, &detectable);
+        im = XOpenIM(x, nullptr, nullptr, nullptr);
+        if (im)
+            ic = XCreateIC(im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
+                           XNClientWindow, win, XNFocusWindow, win, nullptr);
+        if (auto value = XGetDefault(x, "Xft", "dpi"))
+        {
+            double scale = std::strtod(value, nullptr) / 96.0;
+            if (scale > 0 && std::isfinite(scale)) dpi.store(float(scale));
+        }
+        native.store(reinterpret_cast<void*>(std::uintptr_t(win)));
+        apply_window(change::title);
+        apply_window(change::cursor);
+        apply_window(change::rect);
+        XSync(x, False);
+    }
+
+    void bind()
+    {
+        require(glXMakeContextCurrent(gl, drawable, drawable, context) == True,
+                "绑定 GLX 上下文失败");
+        if (texture) return;
+        using ext_fn = void(*)(Display*, GLXDrawable, int);
+        using mesa_fn = int(*)(unsigned);
+        using sgi_fn = int(*)(int);
+        auto ext = reinterpret_cast<ext_fn>(proc("glXSwapIntervalEXT"));
+        auto mesa = reinterpret_cast<mesa_fn>(proc("glXSwapIntervalMESA"));
+        auto sgi = reinterpret_cast<sgi_fn>(proc("glXSwapIntervalSGI"));
+        if (extension("GLX_EXT_swap_control") && ext) ext(gl, drawable, 1);
+        else if (extension("GLX_MESA_swap_control") && mesa && mesa(1) == 0) return;
+        else if (extension("GLX_SGI_swap_control") && sgi && sgi(1) == 0) return;
+        else SPDLOG_WARN("无法设置 GLX 交换间隔，使用驱动默认值");
+    }
+    void unbind() { glXMakeContextCurrent(gl, None, None, nullptr); }
+    void swap() { glXSwapBuffers(gl, drawable); }
+
+    void dispose()
+    {
+        native.store(nullptr);
+        if (gl && context) glXDestroyContext(gl, context);
+        if (gl && texture && drawable) glXDestroyPbuffer(gl, drawable);
+        if (gl && !texture) XCloseDisplay(gl);
+        if (ic) XDestroyIC(ic);
+        if (im) XCloseIM(im);
+        if (x && win) XDestroyWindow(x, win);
+        if (x && cmap) XFreeColormap(x, cmap);
+        if (x) XCloseDisplay(x);
+        context = nullptr;
+        gl = x = nullptr;
+        drawable = win = 0;
+        ic = nullptr;
+        im = nullptr;
+    }
+
+    void focus_window()
+    {
+        if (win && mapped)
+        {
+            XSetInputFocus(x, win, RevertToParent, CurrentTime);
+            XFlush(x);
+        }
+    }
+    void report_size()
+    {
+        window_size(client_w, client_h, mapped && cfg.shown());
+    }
+    void apply_window(change what)
+    {
+        if (!win) return;
+        if (what == change::title)
+        {
+            XChangeProperty(x, win, atom("_NET_WM_NAME"), atom("UTF8_STRING"), 8,
+                            PropModeReplace, reinterpret_cast<const unsigned char*>(cfg.title.data()),
+                            int(cfg.title.size()));
+        }
+        else if (what == change::cursor)
+        {
+            static constexpr unsigned shapes[] = {XC_left_ptr, XC_xterm, XC_crosshair, XC_hand2,
+                XC_fleur, XC_sb_v_double_arrow, XC_sb_h_double_arrow, XC_top_right_corner,
+                XC_top_left_corner, XC_X_cursor};
+            Cursor c;
+            if (cfg.cursor == cursor_shape::hidden)
+            {
+                char bit = 0;
+                XColor black{};
+                auto mask = XCreateBitmapFromData(x, win, &bit, 1, 1);
+                c = XCreatePixmapCursor(x, mask, mask, &black, &black, 0, 0);
+                XFreePixmap(x, mask);
+            }
+            else c = XCreateFontCursor(x, shapes[static_cast<unsigned>(cfg.cursor)]);
+            XDefineCursor(x, win, c);
+            XFreeCursor(x, c);
+        }
+        else
+        {
+            if (what == change::parent)
+            {
+                XUnmapWindow(x, win);
+                mapped = false;
+                XReparentWindow(x, win, parent_id(), cfg.x, cfg.y);
+            }
+            if (what != change::visible)
+            {
+                client_w = std::max(1, cfg.w);
+                client_h = std::max(1, cfg.h);
+                XMoveResizeWindow(x, win, cfg.x, cfg.y, client_w, client_h);
+            }
+            if (cfg.shown()) XMapWindow(x, win);
+            else XUnmapWindow(x, win);
+            report_size();
+        }
+        XFlush(x);
+    }
+
+    static int mods(unsigned mask)
+    {
+        return ((mask & ShiftMask) ? 1 : 0) | ((mask & ControlMask) ? 2 : 0)
+             | ((mask & Mod1Mask) ? 4 : 0) | ((mask & Mod4Mask) ? 8 : 0);
+    }
+    static int keycode(KeySym k)
+    {
+        if (k >= XK_a && k <= XK_z) return int(k - XK_a) + 'A';
+        if (k >= 32 && k <= 126) return int(k);
+        if (k >= XK_F1 && k <= XK_F25) return 290 + int(k - XK_F1);
+        if (k >= XK_KP_0 && k <= XK_KP_9) return 320 + int(k - XK_KP_0);
+        static constexpr int map[][2] = {
+            {XK_Escape,256},{XK_Return,257},{XK_Tab,258},{XK_BackSpace,259},
+            {XK_Insert,260},{XK_Delete,261},{XK_Right,262},{XK_Left,263},{XK_Down,264},
+            {XK_Up,265},{XK_Page_Up,266},{XK_Page_Down,267},{XK_Home,268},{XK_End,269},
+            {XK_Caps_Lock,280},{XK_Scroll_Lock,281},{XK_Num_Lock,282},{XK_Print,283},
+            {XK_Pause,284},{XK_KP_Decimal,330},{XK_KP_Divide,331},{XK_KP_Multiply,332},
+            {XK_KP_Subtract,333},{XK_KP_Add,334},{XK_KP_Enter,335},{XK_KP_Equal,336},
+            {XK_Shift_L,340},{XK_Control_L,341},{XK_Alt_L,342},{XK_Super_L,343},
+            {XK_Shift_R,344},{XK_Control_R,345},{XK_Alt_R,346},{XK_Super_R,347},{XK_Menu,348}
+        };
+        for (auto [sym, code] : map) if (k == KeySym(sym)) return code;
+        return -1;
+    }
+
+    void characters(XKeyEvent& e)
+    {
+        std::string text(64, '\0');
+        int n;
+        if (ic)
+        {
+            Status status;
+            KeySym sym;
+            n = Xutf8LookupString(ic, &e, text.data(), int(text.size()), &sym, &status);
+            if (status == XBufferOverflow)
+            {
+                text.resize(n);
+                n = Xutf8LookupString(ic, &e, text.data(), int(text.size()), &sym, &status);
+            }
+            if (status != XLookupChars && status != XLookupBoth) return;
+        }
+        else n = XLookupString(&e, text.data(), int(text.size()), nullptr, nullptr);
+        for (int i = 0; i < n;)
+        {
+            unsigned c = static_cast<unsigned char>(text[i++]);
+            if (!ic || c < 128) { api.post_char(c); continue; }
+            if (c < 0xc2 || c > 0xf4) continue;
+            int extra = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
+            if (i + extra > n) break;
+            c &= 0x7f >> (extra + 1);
+            while (extra--) c = (c << 6) | (text[i++] & 63);
+            api.post_char(c);
+        }
+    }
+
+    void reply(Atom type, bool ok)
+    {
+        if (!drag.source) return;
+        XEvent out{};
+        auto& m = out.xclient;
+        m.type = ClientMessage;
+        m.window = drag.source;
+        m.message_type = type;
+        m.format = 32;
+        m.data.l[0] = long(win);
+        m.data.l[1] = ok ? 1 : 0;
+        m.data.l[type == drag.status ? 4 : 2] = ok ? long(drag.copy) : 0;
+        XSendEvent(x, drag.source, False, NoEventMask, &out);
+        XFlush(x);
+    }
+
+    void client_message(const XClientMessageEvent& m)
+    {
+        auto* data = m.data.l;
+        if (m.message_type == wm_protocols && Atom(data[0]) == wm_delete)
+            close_request();
+        else if (m.message_type == drag.enter)
+            drag.source = Window(data[0]);
+        else if (m.message_type == drag.position && Window(data[0]) == drag.source)
+        {
+            Window child;
+            XTranslateCoordinates(x, RootWindow(x, screen), win, std::int16_t(data[2] >> 16),
+                                  std::int16_t(data[2]), &drag.x, &drag.y, &child);
+            reply(drag.status, true);
+        }
+        else if (m.message_type == drag.drop && Window(data[0]) == drag.source)
+        {
+            XConvertSelection(x, drag.selection, drag.uri, drag.property, win, Time(data[2]));
+            XFlush(x);
+        }
+    }
+
+    void selection(const XSelectionEvent& e)
+    {
+        if (e.selection != drag.selection) return;
+        unsigned char* bytes = nullptr;
+        unsigned long n = 0, left = 0;
+        int format = 0;
+        Atom type = None;
+        std::vector<std::string> paths;
+        if (e.property == drag.property &&
+            XGetWindowProperty(x, win, e.property, 0, 262144, True, drag.uri,
+                               &type, &format, &n, &left, &bytes) == Success &&
+            bytes && !left && type == drag.uri && format == 8)
+        {
+            std::string_view lines(reinterpret_cast<char*>(bytes), n);
+            constexpr std::string_view hex = "0123456789ABCDEF";
+            while (!lines.empty())
+            {
+                auto end = lines.find_first_of("\r\n");
+                auto line = lines.substr(0, end);
+                lines.remove_prefix(end == lines.npos ? lines.size() : end + 1);
+                if (line.starts_with("file://localhost/")) line.remove_prefix(16);
+                else if (line.starts_with("file:///")) line.remove_prefix(7);
+                else continue;
+                std::string path;
+                for (std::size_t i = 0; i < line.size(); ++i)
+                {
+                    if (line[i] == '%' && i + 2 < line.size())
+                    {
+                        auto digit = [&](char c) { return hex.find(c >= 'a' && c <= 'f' ? char(c - 32) : c); };
+                        auto a = digit(line[i + 1]), b = digit(line[i + 2]);
+                        if (a < 16 && b < 16)
+                        {
+                            path.push_back(char(a * 16 + b));
+                            i += 2;
+                            continue;
+                        }
+                    }
+                    path.push_back(line[i]);
+                }
+                if (path.find('\0') == path.npos) paths.push_back(std::move(path));
+            }
+        }
+        if (bytes) XFree(bytes);
+        reply(drag.finished, !paths.empty());
+        drag.source = 0;
+        if (!paths.empty()) files(std::move(paths), drag.x, drag.y);
+    }
+
+    void message(XEvent& e)
+    {
+        switch (e.type)
+        {
+        case ClientMessage: client_message(e.xclient); break;
+        case SelectionNotify: selection(e.xselection); break;
+        case DestroyNotify: native.store(nullptr); win = 0; stop(); break;
+        case Expose: api.request_redraw(); break;
+        case ConfigureNotify:
+            client_w = e.xconfigure.width;
+            client_h = e.xconfigure.height;
+            report_size();
+            break;
+        case MapNotify: case UnmapNotify:
+            mapped = e.type == MapNotify;
+            report_size();
+            break;
+        case FocusIn: case FocusOut:
+            if (ic)
+            {
+                if (e.type == FocusIn) XSetICFocus(ic);
+                else XUnsetICFocus(ic);
+            }
+            if (e.type == FocusOut) pressed.fill(false);
+            api.post_focus(e.type == FocusIn);
+            break;
+        case EnterNotify: case LeaveNotify: api.post_cursor_enter(e.type == EnterNotify); break;
+        case MotionNotify: api.post_cursor_pos(e.xmotion.x, e.xmotion.y); break;
+        case ButtonPress: case ButtonRelease:
+        {
+            auto& m = e.xbutton;
+            int b = int(m.button), flags = mods(m.state);
+            bool down = e.type == ButtonPress;
+            if (b >= 4 && b <= 7)
+            {
+                if (down) api.post_scroll((b == 7) - (b == 6), (b == 4) - (b == 5), flags);
+                break;
+            }
+            if (down) focus_window();
+            api.post_mouse_button(b == 1 ? 0 : b == 2 ? 2 : b == 3 ? 1 : b - 5,
+                                  down, m.x, m.y, flags);
+            break;
+        }
+        case KeyPress: case KeyRelease:
+        {
+            auto& k = e.xkey;
+            bool down = e.type == KeyPress;
+            unsigned scan = k.keycode & 255;
+            int action = !down ? 0 : pressed[scan] ? 2 : 1;
+            pressed[scan] = down;
+            api.post_key(keycode(XLookupKeysym(&k, 0)), int(scan), action, mods(k.state));
+            if (down) characters(k);
+            break;
+        }
+        }
+    }
+
+    void pump()
+    {
+        pollfd fds[] = {{ConnectionNumber(x), POLLIN, 0}, {signal, POLLIN, 0}};
+        int n = ::poll(fds, 2, XPending(x) ? 0 : -1);
+        if (n < 0 && errno == EINTR) return;
+        require(n >= 0 && !(fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)), "X11 连接失效");
+        if (fds[1].revents & POLLIN)
+        {
+            std::uint64_t count;
+            while (::read(signal, &count, sizeof(count)) < 0 && errno == EINTR) {}
+        }
+        for (int i = 0; i < 256 && win && XPending(x); ++i)
+        {
+            XEvent e{};
+            XNextEvent(x, &e);
+            if (!XFilterEvent(&e, None)) message(e);
+        }
+    }
+#endif
+
+
+    static void load_gl()
+    {
+        static std::once_flag once;
+        std::call_once(once, [] {
+            require(gladLoadGLLoader(&proc) != 0 && GLAD_GL_VERSION_4_3,
+                    "需要支持 OpenGL 4.3 的加载器和驱动");
+        });
+    }
+
+    void render_loop()
+    {
+        bool animate = false;
+        wake(redraw);
+        while (live)
+        {
+            pending.wait(0, std::memory_order_acquire);
+            auto bits = pending.exchange(0, std::memory_order_acq_rel);
+            if (!live) break;
+            if (bits & work) drain(tasks, true);
+            if (!live) break;
+            animate = animate || (bits & animation);
+            if (!(bits & redraw) && !(animate && (bits & tick)))
+                continue;
+            animate = false;
+            drawing = this;
+            frame();
+            drawing = nullptr;
+        }
+    }
+
+    void render_main() noexcept
+    {
+        bool bound = false, entered = false;
+        try
+        {
+            if (texture) create_surface();
+            bind();
+            bound = true;
+            load_gl();
+            GLint max_tex = 0, max_rbo = 0;
+            glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
+            glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &max_rbo);
+            max_extent = std::min(max_tex, max_rbo);
+            if (texture) max_extent = std::min(max_extent, int(fs::size_mask));
+            require(max_extent > 0, "无法取得渲染目标尺寸上限");
+            if (live)
+            {
+                entered = true;
+                if (texture) dpi.store(cfg.scale);
+                if (cb.init) cb.init();
+                if (texture)
+                {
+                    size(cfg.w, cfg.h, cfg.shown());
+                    if (cb.shape) cb.shape(cfg.cursor);
+                }
+                complete(live.load());
+                render_loop();
+            }
+        }
+        catch (const std::exception& e) { SPDLOG_ERROR("渲染线程错误：{}", e.what()); }
+        catch (...) { SPDLOG_ERROR("渲染线程遇到未知异常"); }
+
+        drawing = nullptr;
+        stop();
+        complete(false);
+        if (entered)
+        {
+            try { if (cb.fini) cb.fini(); }
+            catch (...) { SPDLOG_ERROR("用户资源清理回调失败"); }
+            retire();
+        }
+        if (bound) unbind();
+        if (texture) dispose();
+        render_done.store(true);
+        if (!texture) wake_event();
+    }
+
+    void event_main() noexcept
+    {
+        std::thread renderer;
+        try
+        {
+            create_surface();
+            renderer = std::thread([this] { render_main(); });
+            // 收到停止请求后仍继续响应窗口消息，直到渲染线程解绑上下文
+            while (!render_done)
+            {
+                if (live) drain(events, false);
+                if (!render_done) pump();
+            }
+        }
+        catch (const std::exception& e) { SPDLOG_ERROR("事件线程错误：{}", e.what()); }
+        catch (...) { SPDLOG_ERROR("事件线程遇到未知异常"); }
+
+        stop();
+        complete(false);
+        if (renderer.joinable()) renderer.join();
+        dispose();
+    }
+
+#ifdef _WIN32
+    // 宿主拥有父窗口时，避免等待期间阻塞跨线程同步窗口消息
+    static void dispatch_sent()
+    {
+        MSG msg{};
+        PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+    }
+#endif
+
+    bool start(surface_mode mode, bool wait)
+    {
+        {
+            std::lock_guard lock(setup);
+            if (started) return false;
+            started = true;
+            texture.store(mode == surface_mode::texture);
+            try
+            {
+                if (texture)
+                {
+                    require(fs::supported(&published_slot), "帧槽地址未对齐或不支持无锁 64 位原子操作");
+                    share();
+                }
+                else make_signal();
+                live.store(true);
+                worker = std::thread([this] {
+                    if (texture) render_main();
+                    else event_main();
+                });
+            }
+            catch (const std::exception& e)
+            {
+                SPDLOG_ERROR("启动失败：{}", e.what());
+                live.store(false);
+                complete(false);
+                if (texture) dispose();
+                return false;
+            }
+        }
+        if (!wait) return true;
+#ifdef _WIN32
+        if (IsGUIThread(FALSE))
+        {
+            while (!initialized.try_wait())
+            {
+                MsgWaitForMultipleObjectsEx(0, nullptr, 10, QS_SENDMESSAGE, MWMO_INPUTAVAILABLE);
+                dispatch_sent();
+            }
+        }
+#endif
+        initialized.wait();
+        return init_ok;
+    }
+
+    void join()
+    {
+        if (!worker.joinable()) return;
+#if defined(_WIN32) && defined(_MSC_VER)
+        if (IsGUIThread(FALSE))
+        {
+            HANDLE handle = worker.native_handle();
+            while (MsgWaitForMultipleObjectsEx(1, &handle, INFINITE, QS_SENDMESSAGE,
+                                               MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0 + 1)
+                dispatch_sent();
+        }
+#endif
+        worker.join();
+        // 停止时不再执行遗留任务，及时释放闭包持有的外部资源
+        tasks.clear();
+        events.clear();
+    }
+};
+
+
+inline runtime_visualizer::runtime_visualizer() : impl(std::make_unique<impl_t>(*this)) {}
+inline runtime_visualizer::~runtime_visualizer() { destroy(); }
+
+inline bool runtime_visualizer::initialize(surface_mode mode, bool sync_wait)
+{
+    return impl->start(mode, sync_wait);
+}
+inline void runtime_visualizer::destroy()
+{
+    impl->stop();
+    impl->join();
+}
+inline void runtime_visualizer::wait_exit() { impl->join(); }
+inline bool runtime_visualizer::running() const { return impl->live.load(); }
+inline void* runtime_visualizer::native_window() const { return impl->native.load(); }
+inline float runtime_visualizer::display_scale() const { return impl->dpi.load(); }
+inline const runtime_visualizer::frame_target& runtime_visualizer::current_target() const
+{
+    return impl->target;
+}
+inline std::uint64_t* runtime_visualizer::frame_slot_address() const
+{
+    return impl->texture ? &impl->published_slot : nullptr;
+}
+
+inline void runtime_visualizer::set_parent_window(void* parent)
+{
+    impl->configure(impl_t::change::parent, [parent](auto& c) { c.parent = parent; });
+}
+inline void runtime_visualizer::set_rect(int x, int y, int width, int height)
+{
+    impl->configure(impl_t::change::rect, [=](auto& c) {
+        c.x = x;
+        c.y = y;
+        c.w = width;
+        c.h = height;
+    });
+}
+inline void runtime_visualizer::set_visible(bool visible)
+{
+    impl->configure(impl_t::change::visible, [visible](auto& c) { c.visible = visible; });
+}
+inline void runtime_visualizer::set_title(const char* title)
+{
+    impl->configure(impl_t::change::title, [s = std::string(title ? title : "")](auto& c) {
+        c.title = s;
+    });
+}
+inline void runtime_visualizer::set_focus()
+{
+    impl->event([p = impl.get()] { p->focus_window(); });
+}
+inline void runtime_visualizer::set_cursor_shape(cursor_shape shape)
+{
+    if (static_cast<unsigned>(shape) > static_cast<unsigned>(cursor_shape::hidden)) return;
+    impl->configure(impl_t::change::cursor, [shape](auto& c) { c.cursor = shape; });
+}
+inline void runtime_visualizer::set_display_scale(float scale)
+{
+    if (std::isfinite(scale) && scale > 0)
+        impl->configure(impl_t::change::scale, [scale](auto& c) { c.scale = scale; });
+}
+inline void runtime_visualizer::request_redraw()
+{
+    if (!impl->live) return;
+#ifndef _WIN32
+    if (impl->texture && impl_t::drawing == impl.get())
+    {
+        impl->wake(impl_t::animation);
+        return;
+    }
+#endif
+    impl->wake(impl_t::redraw);
+}
+inline void runtime_visualizer::host_frame()
+{
+#ifndef _WIN32
+    if (impl->live && impl->texture) impl->wake(impl_t::tick);
+#endif
+}
+inline void runtime_visualizer::enqueue_event(std::function<void()> f)
+{
+    impl->event(std::move(f));
+}
+inline void runtime_visualizer::enqueue_render(std::function<void()> f)
+{
+    impl->push(std::move(f));
+}
+
+// 回调类型与内部存储使用同一个定义，注册阶段不跨线程写入
+inline void runtime_visualizer::register_initialize(std::function<void()> f)
+{ impl->cb.init = std::move(f); }
+inline void runtime_visualizer::register_destroy(std::function<void()> f)
+{ impl->cb.fini = std::move(f); }
+inline void runtime_visualizer::register_render(std::function<void(const frame_target&)> f)
+{ impl->cb.draw = std::move(f); }
+inline void runtime_visualizer::register_frame_ready(std::function<void()> f)
+{ impl->cb.ready = std::move(f); }
+inline void runtime_visualizer::register_resize(std::function<void(int, int)> f)
+{ impl->cb.resize = std::move(f); }
+inline void runtime_visualizer::register_close(std::function<bool()> f)
+{ impl->cb.close = std::move(f); }
+inline void runtime_visualizer::register_cursor_shape(std::function<void(cursor_shape)> f)
+{ impl->cb.shape = std::move(f); }
+inline void runtime_visualizer::register_mouse_button(
+    std::function<void(int, int, double, double, int)> f)
+{ impl->cb.button = std::move(f); }
+inline void runtime_visualizer::register_cursor_pos(std::function<void(double, double)> f)
+{ impl->cb.motion = std::move(f); }
+inline void runtime_visualizer::register_cursor_enter(std::function<void(bool)> f)
+{ impl->cb.enter = std::move(f); }
+inline void runtime_visualizer::register_scroll(std::function<void(double, double, int)> f)
+{ impl->cb.scroll = std::move(f); }
+inline void runtime_visualizer::register_key(std::function<void(int, int, int, int)> f)
+{ impl->cb.key = std::move(f); }
+inline void runtime_visualizer::register_char(std::function<void(unsigned int)> f)
+{ impl->cb.text = std::move(f); }
+inline void runtime_visualizer::register_focus(std::function<void(bool)> f)
+{ impl->cb.focus = std::move(f); }
+inline void runtime_visualizer::register_drop(
+    std::function<void(int, const char* const*, double, double)> f)
+{ impl->cb.drop = std::move(f); }
+
+inline void runtime_visualizer::post_mouse_button(int b, int action, double x, double y, int mods)
+{
+    impl->push([p = impl.get(), b, action, x, y, mods] {
+        p->mouse_x = x;
+        p->mouse_y = y;
+        if (action) p->buttons[b] = true;
+        else if (!p->buttons.erase(b)) return;
+        if (p->cb.button) p->cb.button(b, action, x, y, mods);
+    });
+}
+inline void runtime_visualizer::post_cursor_pos(double x, double y)
+{
+    impl->push([p = impl.get(), x, y] {
+        p->mouse_x = x;
+        p->mouse_y = y;
+        if (p->cb.motion) p->cb.motion(x, y);
+    });
+}
+inline void runtime_visualizer::post_cursor_enter(bool entered)
+{
+    impl->push([p = impl.get(), entered] {
+        if (p->cb.enter) p->cb.enter(entered);
+    });
+}
+inline void runtime_visualizer::post_scroll(double dx, double dy, int mods)
+{
+    impl->push([p = impl.get(), dx, dy, mods] {
+        if (p->cb.scroll) p->cb.scroll(dx, dy, mods);
+    });
+}
+inline void runtime_visualizer::post_key(int key, int scan, int action, int mods)
+{
+    impl->push([p = impl.get(), key, scan, action, mods] {
+        if (action) p->keys[key] = scan;
+        else if (!p->keys.erase(key)) return;
+        if (p->cb.key) p->cb.key(key, scan, action, mods);
+    });
+}
+inline void runtime_visualizer::post_char(unsigned int codepoint)
+{
+    if (codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff)) return;
+    impl->push([p = impl.get(), codepoint] {
+        if (p->cb.text) p->cb.text(codepoint);
+    });
+}
+inline void runtime_visualizer::post_focus(bool focused)
+{
+    impl->push([p = impl.get(), focused] {
+        if (!focused) p->cancel_input(true);
+        if (p->cb.focus) p->cb.focus(focused);
+    });
+}
+inline void runtime_visualizer::post_drop(int count, const char* const* paths, double x, double y)
+{
+    if (!paths || count <= 0) return;
+    std::vector<std::string> owned;
+    owned.reserve(count);
+    for (int i = 0; i < count; ++i)
+        if (paths[i]) owned.emplace_back(paths[i]);
+    if (!owned.empty()) impl->files(std::move(owned), x, y);
+}
+
