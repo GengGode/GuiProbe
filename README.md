@@ -117,6 +117,8 @@ visualizer.initialize(parent_window, {0, 0, view_width, view_height}, true);
 
 ## 文档
 
+- [设计理念](docs/design_philosophy.md)
+- [AI 应用指南](docs/ai_usage.md)
 - [架构与本机传输层设计](docs/architecture.md)
 - [窗口接入指南](docs/header_only_visualizer.md)
 - [本地协议](docs/protocol.md)
@@ -132,4 +134,3 @@ visualizer.initialize(parent_window, {0, 0, view_width, view_height}, true);
 ## 说明
 
 本仓库的重新实现与文档由 DeepSeek 协助完成。
-
