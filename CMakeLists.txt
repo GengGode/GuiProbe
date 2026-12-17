@@ -17,7 +17,7 @@ find_package(meojson CONFIG REQUIRED)
 find_package(PNG REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(glad CONFIG REQUIRED)
-vcpkgRecordDependencies()
+vcpkg_record_dependencies()
 
 add_subdirectory(source)
 

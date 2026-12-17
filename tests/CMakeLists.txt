@@ -26,9 +26,9 @@ find_package(Python3 3.10 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     execute_process(
         COMMAND "${Python3_EXECUTABLE}" -c "import PIL"
-        RESULT_VARIABLE _gui_pillow_result
+        RESULT_VARIABLE pillow_import_result
         OUTPUT_QUIET ERROR_QUIET)
-    if(_gui_pillow_result EQUAL 0)
+    if(pillow_import_result EQUAL 0)
         add_test(NAME e2e COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/e2e.py"
             $<TARGET_FILE:guiprobe_demo>
