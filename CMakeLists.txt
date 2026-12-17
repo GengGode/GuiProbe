@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 
 include(cmake/vcpkg_env.cmake)
 
-project(GuiProbe VERSION 0.1.0 LANGUAGES CXX)
+project(GuiProbe LANGUAGES CXX)
 
 include(CTest)
 include(cmake/project_setting.cmake)
@@ -28,4 +28,3 @@ endif()
 if(BUILD_EXAMPLES)
     add_subdirectory(examples)
 endif()
-
