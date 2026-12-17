@@ -68,17 +68,28 @@ if(local_vcpkg_root OR (DEFINED ENV{VCPKG_ROOT} AND NOT "$ENV{VCPKG_ROOT}" STREQ
         endif()
     endforeach()
 
-    # 优先保留外部指定的工具链，只有没有指定时才使用 vcpkg 的工具链。
-    if(NOT CMAKE_TOOLCHAIN_FILE)
-        if(DEFINED ENV{CMAKE_TOOLCHAIN_FILE} AND NOT "$ENV{CMAKE_TOOLCHAIN_FILE}" STREQUAL "")
-            set(CMAKE_TOOLCHAIN_FILE "$ENV{CMAKE_TOOLCHAIN_FILE}" CACHE FILEPATH "外部工具链文件")
-        else()
-            file(TO_CMAKE_PATH "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" vcpkg_toolchain_file)
-            if(NOT EXISTS "${vcpkg_toolchain_file}")
-                message(FATAL_ERROR "找不到 vcpkg 工具链文件：${vcpkg_toolchain_file}")
+    # CMake 只接受一个 CMAKE_TOOLCHAIN_FILE，不能直接追加多个文件。
+    # 如果已经指定了外部工具链，就把它交给 vcpkg 的链式加载机制，让两个工具链都生效。
+    file(TO_CMAKE_PATH "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" vcpkg_toolchain_file)
+    if(NOT EXISTS "${vcpkg_toolchain_file}")
+        message(FATAL_ERROR "找不到 vcpkg 工具链文件：${vcpkg_toolchain_file}")
+    endif()
+
+    if(NOT CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{CMAKE_TOOLCHAIN_FILE} AND NOT "$ENV{CMAKE_TOOLCHAIN_FILE}" STREQUAL "")
+        set(CMAKE_TOOLCHAIN_FILE "$ENV{CMAKE_TOOLCHAIN_FILE}" CACHE FILEPATH "外部工具链文件")
+    endif()
+
+    if(CMAKE_TOOLCHAIN_FILE)
+        file(TO_CMAKE_PATH "${CMAKE_TOOLCHAIN_FILE}" selected_toolchain_file)
+        # 如果指定的本来就是 vcpkg 工具链，就不需要再链式加载。
+        if(NOT selected_toolchain_file STREQUAL vcpkg_toolchain_file)
+            if(NOT DEFINED VCPKG_CHAINLOAD_TOOLCHAIN_FILE OR VCPKG_CHAINLOAD_TOOLCHAIN_FILE STREQUAL "")
+                set(VCPKG_CHAINLOAD_TOOLCHAIN_FILE "${CMAKE_TOOLCHAIN_FILE}" CACHE FILEPATH "与 vcpkg 一起加载的外部工具链")
             endif()
-            set(CMAKE_TOOLCHAIN_FILE "${vcpkg_toolchain_file}" CACHE FILEPATH "vcpkg 工具链文件")
+            set(CMAKE_TOOLCHAIN_FILE "${vcpkg_toolchain_file}" CACHE FILEPATH "vcpkg 工具链文件" FORCE)
         endif()
+    else()
+        set(CMAKE_TOOLCHAIN_FILE "${vcpkg_toolchain_file}" CACHE FILEPATH "vcpkg 工具链文件")
     endif()
 
     # 以下 VCPKG_* 变量名由 vcpkg 工具链约定，必须保持大写。
@@ -129,4 +140,3 @@ function(vcpkg_record_dependencies)
         message(STATUS "已记录 vcpkg 依赖安装状态：${install_state_file}")
     endif()
 endfunction()
-
