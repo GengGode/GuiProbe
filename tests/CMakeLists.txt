@@ -61,6 +61,9 @@ gui_add_test(embedded guiprobe.runtime guiprobe.client)
 set_tests_properties(embedded PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
     ENVIRONMENT "GUIPROBE_REGISTRY_DIR=${CMAKE_CURRENT_BINARY_DIR}/embedded-registry")
 
+gui_add_test(interface guiprobe.runtime)
+set_tests_properties(interface PROPERTIES TIMEOUT 30)
+
 set(gui_single_header "${CMAKE_BINARY_DIR}/generated/guiprobe.h")
 file(GLOB_RECURSE gui_interface_headers CONFIGURE_DEPENDS
     "${CMAKE_SOURCE_DIR}/source/interface/guiprobe/*.h"
@@ -89,7 +92,7 @@ add_executable(single_header_off_test single_header.cpp)
 set_cxx_compile_options(single_header_off_test)
 target_compile_definitions(single_header_off_test PRIVATE GUIPROBE_ENABLE=0)
 target_include_directories(single_header_off_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
-target_link_libraries(single_header_off_test PRIVATE glad::glad opengl32 user32 gdi32)
+target_link_libraries(single_header_off_test PRIVATE glad::glad opengl32 user32 gdi32 TBB::tbb spdlog::spdlog)
 add_dependencies(single_header_off_test guiprobe_single_header)
 add_test(NAME single_header_off COMMAND single_header_off_test)
 set_tests_properties(single_header_off PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)

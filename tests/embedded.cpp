@@ -75,9 +75,10 @@ int main()
     try
     {
         visualizer.enable_probe({.application = "GuiProbeEmbedded", .allow_shutdown = true});
-        CHECK(visualizer.initialize(host, {0, 0, 96, 64}, false));
-        CHECK(visualizer.wait_ready(std::chrono::seconds(10)));
-        visualizer.rethrow_if_failed();
+        visualizer.set_parent_window(host);
+        visualizer.set_rect(0, 0, 96, 64);
+        visualizer.set_visible(false);
+        CHECK(visualizer.initialize(runtime_visualizer::surface_mode::window, true));
 
         std::string session_id;
         for (const auto& item : guiprobe::registry::list_instances())
@@ -121,7 +122,7 @@ int main()
         const auto shutdown = client.shutdown();
         CHECK(shutdown.at("ok").as_boolean());
         visualizer.wait_exit();
-        CHECK(!visualizer.failure());
+        CHECK(!visualizer.running());
         visualizer.destroy();
         DestroyWindow(host);
         UnregisterClassW(wc.lpszClassName, wc.hInstance);

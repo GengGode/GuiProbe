@@ -12,7 +12,7 @@ int main()
 {
     try
     {
-        guiprobe::platform::window carrier(nullptr, {});
+        guiprobe::platform::window carrier(nullptr, false, {});
         guiprobe::platform::prepare_pixel_format(carrier.handle());
         guiprobe::platform::surface surface(carrier.handle());
         surface.resize(8, 6);

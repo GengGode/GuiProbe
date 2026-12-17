@@ -2,17 +2,19 @@
 
 #include "../platform/handle.h"
 
+#include <tbb/concurrent_queue.h>
+
+#include <atomic>
 #include <functional>
-#include <mutex>
 #include <system_error>
 #include <utility>
-#include <vector>
 
 namespace guiprobe::runtime_detail
 {
 using callback = std::function<void()>;
 
-// Tasks posted from inside a running task are executed on the next drain round.
+// 线程安全任务队列，用 Win32 事件唤醒等待线程。
+// 每次取出一批任务执行，投递产生的新任务留给下一轮。
 class task_queue
 {
 public:
@@ -27,42 +29,35 @@ public:
 
     void post(callback task)
     {
-        if (!task)
+        if (!task || !open_.load(std::memory_order_acquire))
             return;
-        std::lock_guard lock(mutex_);
-        if (!open_)
-            return;
-        pending_.push_back(std::move(task));
+        pending_.push(std::move(task));
         SetEvent(signal_.get());
     }
 
     void drain()
     {
-        std::vector<callback> batch;
-        {
-            std::lock_guard lock(mutex_);
-            batch.swap(pending_);
-        }
-        for (auto& task : batch)
+        callback task;
+        for (int i = 0; i < 256 && pending_.try_pop(task); ++i)
             task();
+        if (!pending_.empty())
+            SetEvent(signal_.get());
     }
 
     void close()
     {
-        std::vector<callback> discarded;
+        open_.store(false, std::memory_order_release);
+        callback discarded;
+        while (pending_.try_pop(discarded))
         {
-            std::lock_guard lock(mutex_);
-            open_ = false;
-            discarded.swap(pending_);
         }
         wake();
     }
 
 private:
     handle signal_;
-    std::mutex mutex_;
-    bool open_ = true;
-    std::vector<callback> pending_;
+    std::atomic_bool open_{true};
+    tbb::concurrent_queue<callback> pending_;
 };
 }
 

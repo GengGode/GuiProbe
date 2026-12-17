@@ -29,25 +29,10 @@ int main()
 
     try
     {
-        if (!visualizer.initialize_offscreen(48, 32))
+        visualizer.set_rect(0, 0, 48, 32);
+        if (!visualizer.initialize(runtime_visualizer::surface_mode::offscreen, true))
         {
             std::cerr << "single-header test: failed to start\n";
-            return 1;
-        }
-        if (!visualizer.wait_ready(std::chrono::seconds(10)))
-        {
-            try
-            {
-                visualizer.rethrow_if_failed();
-            }
-            catch (const std::exception& error)
-            {
-                if (std::string(error.what()).find("GL_UNAVAILABLE") != std::string::npos)
-                    return 77;
-                std::cerr << "single-header test: startup failed: " << error.what() << '\n';
-                return 1;
-            }
-            std::cerr << "single-header test: startup timed out\n";
             return 1;
         }
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -59,9 +44,9 @@ int main()
             return 1;
         }
         visualizer.destroy();
-        if (visualizer.failure())
+        if (visualizer.running())
         {
-            std::cerr << "single-header test: runtime failed\n";
+            std::cerr << "single-header test: runtime still running after destroy\n";
             return 1;
         }
         std::cout << "single-header checks passed (GUIPROBE_ENABLE=" << GUIPROBE_ENABLE << ")\n";

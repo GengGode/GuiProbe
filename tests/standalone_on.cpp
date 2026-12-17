@@ -40,9 +40,8 @@ int main()
     try
     {
         visualizer.enable_probe({.application = "GuiProbeStandalone", .allow_shutdown = true});
-        CHECK(visualizer.initialize_offscreen(48, 32));
-        CHECK(visualizer.wait_ready(std::chrono::seconds(10)));
-        visualizer.rethrow_if_failed();
+        visualizer.set_rect(0, 0, 48, 32);
+        CHECK(visualizer.initialize(runtime_visualizer::surface_mode::offscreen, true));
 
         std::string session_id;
         for (const auto& item : guiprobe::registry::list_instances())
@@ -64,7 +63,7 @@ int main()
         const auto shutdown = client.shutdown();
         CHECK(shutdown.at("ok").as_boolean());
         visualizer.wait_exit();
-        CHECK(!visualizer.failure());
+        CHECK(!visualizer.running());
         visualizer.destroy();
         std::cout << "standalone on checks passed\n";
     }

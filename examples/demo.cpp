@@ -123,7 +123,7 @@ int main(int argc, char** argv)
 
     if (window_mode)
     {
-        // A minimal visible parent window for the embedded carrier.
+        // 为嵌入模式的载体窗口创建一个最小的可见父窗口。
         WNDCLASSW wc{};
         wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
             if (msg == WM_CLOSE)
@@ -156,22 +156,12 @@ int main(int argc, char** argv)
             std::cerr << "failed to create the host window\n";
             return 1;
         }
-        if (!visualizer.initialize(host, {0, 0, 800, 600}, true))
+        visualizer.set_parent_window(host);
+        visualizer.set_rect(0, 0, 800, 600);
+        visualizer.set_title("GuiProbe Demo");
+        if (!visualizer.initialize(runtime_visualizer::surface_mode::window, true))
         {
             std::cerr << "failed to start the visualizer\n";
-            return 1;
-        }
-        if (!visualizer.wait_ready(std::chrono::seconds(10)))
-        {
-            try
-            {
-                visualizer.rethrow_if_failed();
-            }
-            catch (const std::exception& error)
-            {
-                std::cerr << "startup failed: " << error.what() << '\n';
-            }
-            visualizer.destroy();
             return 1;
         }
 
@@ -185,22 +175,10 @@ int main(int argc, char** argv)
         return 0;
     }
 
-    if (!visualizer.initialize_offscreen(800, 600))
+    visualizer.set_rect(0, 0, 800, 600);
+    if (!visualizer.initialize(runtime_visualizer::surface_mode::offscreen, true))
     {
         std::cerr << "failed to start the visualizer\n";
-        return 1;
-    }
-    if (!visualizer.wait_ready(std::chrono::seconds(10)))
-    {
-        try
-        {
-            visualizer.rethrow_if_failed();
-        }
-        catch (const std::exception& error)
-        {
-            std::cerr << "startup failed: " << error.what() << '\n';
-        }
-        visualizer.destroy();
         return 1;
     }
     visualizer.wait_exit();

@@ -10,7 +10,11 @@
       "name": "glad",
       "features": ["gl-api-latest", "extensions"],
       "platform": "windows"
-    }
+    },
+    {
+      "name": "tbb",
+      "default-features": false
+    },
+    "spdlog"
   ]
 }
-

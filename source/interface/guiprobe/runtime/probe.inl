@@ -114,7 +114,7 @@ inline json::array integers(std::initializer_list<long long> values)
 }
 }
 
-inline void runtime_visualizer::start_probe()
+inline void runtime_visualizer::impl_t::start_probe()
 {
     using namespace guiprobe;
     runtime_detail::server_options server_options;
@@ -129,7 +129,7 @@ inline void runtime_visualizer::start_probe()
     server_ = std::move(server);
 }
 
-inline void runtime_visualizer::handle_request(const json::value& request, json::value& response, std::string& binary)
+inline void runtime_visualizer::impl_t::handle_request(const json::value& request, json::value& response, std::string& binary)
 {
     using namespace guiprobe;
     using namespace probe_detail;
@@ -172,7 +172,7 @@ inline void runtime_visualizer::handle_request(const json::value& request, json:
         if (options_.allow_shutdown)
             actions.push_back("shutdown");
         response["actions"] = std::move(actions);
-        response["capabilities"] = json::array{parent_ ? "window" : "offscreen", "png", "binary_png"};
+        response["capabilities"] = json::array{mode_ == surface_mode::window ? "window" : "offscreen", "png", "binary_png"};
         return;
     }
 
@@ -214,19 +214,20 @@ inline void runtime_visualizer::handle_request(const json::value& request, json:
             throw protocol_error("render_failed", "resizing the rendering surface failed");
         }
 
-        if (parent_)
+        if (window_mode_)
         {
             auto geometry_state = std::make_shared<completion>();
             event_queue_.post([this, geometry_state, width, height] {
                 complete_with(geometry_state, [this, width, height] {
                     if (!window_)
                         return;
-                    const rect full{0, 0, static_cast<int>(width), static_cast<int>(height)};
+                    const rect area{0, 0, static_cast<int>(width), static_cast<int>(height)};
                     {
                         std::lock_guard lock(state_mutex_);
-                        view_ = full;
-                        clip_ = full;
-                        present_area_ = shown_ ? full : rect{};
+                        view_.width = static_cast<int>(width);
+                        view_.height = static_cast<int>(height);
+                        clip_ = area;
+                        present_area_ = shown_ ? area : rect{};
                     }
                     window_->geometry(view_, clip_, shown_);
                 });

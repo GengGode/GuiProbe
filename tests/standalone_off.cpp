@@ -38,9 +38,8 @@ int main()
 
     try
     {
-        CHECK(visualizer.initialize_offscreen(40, 30));
-        CHECK(visualizer.wait_ready(std::chrono::seconds(10)));
-        visualizer.rethrow_if_failed();
+        visualizer.set_rect(0, 0, 40, 30);
+        CHECK(visualizer.initialize(runtime_visualizer::surface_mode::offscreen, true));
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (frames.load() == 0 && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -50,7 +49,7 @@ int main()
         CHECK(render_thread.load() != 0 && render_thread.load() != main_thread);
         visualizer.destroy();
         visualizer.destroy();
-        CHECK(!visualizer.failure());
+        CHECK(!visualizer.running());
         std::cout << "standalone off checks passed\n";
     }
     catch (const std::exception& error)

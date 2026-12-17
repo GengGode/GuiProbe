@@ -17,6 +17,8 @@ find_package(meojson CONFIG REQUIRED)
 find_package(PNG REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(glad CONFIG REQUIRED)
+find_package(TBB CONFIG REQUIRED)
+find_package(spdlog CONFIG REQUIRED)
 
 add_subdirectory(source)
 
