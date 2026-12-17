@@ -1,6 +1,5 @@
 #include <guiprobe/client.h>
 #include <guiprobe/transport/registry.h>
-#include <guiprobe_version.h>
 
 #include <charconv>
 #include <cstdint>

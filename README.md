@@ -44,8 +44,10 @@ ctest --preset win-x64-debug --output-on-failure
 并跳过安装；overlay 内容变化不会单独触发重装，需要重新安装时直接删除对应的 `build`
 目录即可。未设置 `VCPKG_ROOT` 或 `.vcpkg-root` 时不会强制使用 vcpkg，可在外部工具链或
 系统依赖下自行配置。vcpkg 清单默认位于仓库根目录，也可通过 `-DVCPKG_MANIFEST_DIR=<目录>`
-指定其它位置。Release 使用 `win-x64-release` 预设。顶层 `CMakeLists.txt` 读取 `.version` 并在配置阶段生成
-`build/<preset>/generated/guiprobe_version.h`，不会改动工作树。
+指定其它位置。Release 使用 `win-x64-release` 预设。版本号由 `.version` 管理：配置时
+`cmake/auto_increment_version.cmake` 比较 Git 提交与 `.build_version`，在工作区干净且
+提交变化时自动增加补丁版本并写回这两个文件；命令行通过编译定义获取解析出的版本号。
+这两个版本文件的改动需要随代码一起提交；工作区有未提交修改时不会自动改版本号。
 
 如果希望运行 `e2e`，请让 CMake 找到带 Pillow 的 Python 3.10+，或者在配置前把
 `GUIPROBE_PYTHON` 设置为解释器完整路径（也可以直接传 `-DPython3_EXECUTABLE=...`）。

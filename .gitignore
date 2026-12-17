@@ -9,7 +9,5 @@
 /.vcpkg-lock
 /.vcpkg-binary-sources
 /.vcpkg-overlay-ports
-/.build_version
 /CMakeUserPresets.json
 /tests/__pycache__/
-
