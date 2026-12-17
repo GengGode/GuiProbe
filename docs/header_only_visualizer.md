@@ -6,6 +6,11 @@
 GuiProbe 的静态库或 DLL，也不要求引入 GuiProbe 的 CMake 工程。第三方依赖由业务工程自己
 通过 vcpkg 或其它方式提供；调试端仍然使用独立的 `guiprobe.exe`。
 
+头文件按职责分成多个文件：`runtime_visualizer.h` 顶部只保留类定义与成员声明，类外实现
+集中在 `runtime/visualizer.inl`，探针实现位于 `runtime/probe.inl`，平台和传输相关实现
+分别放在各自目录中。也可以使用打包脚本把它们合并成单个 `guiprobe.h`，见下文
+“单头文件形式”。
+
 当前目标是 Windows x64、C++20、OpenGL 4.3 Core。所有翻译单元必须使用相同的
 `GUIPROBE_ENABLE` 取值，MSVC 建议开启 `/utf-8`。入口默认提供全局类型别名
 `runtime_visualizer`；如果业务中已有同名类型，可以定义 `GUIPROBE_NO_GLOBAL_ALIAS` 后
@@ -21,6 +26,26 @@ GuiProbe 的静态库或 DLL，也不要求引入 GuiProbe 的 CMake 工程。�
 
 如果直接从本仓库取用 CMake 目标，可以使用 `guiprobe.runtime`（完整运行时）和
 `guiprobe.client`（客户端）；复制到其它工程时只需按照上表配置包含路径与链接库。
+
+## 单头文件形式
+
+在仓库根目录执行：
+
+```powershell
+python tools/amalgamate.py `
+    --entry source/interface/guiprobe/runtime_visualizer.h `
+    --output build/guiprobe.h
+```
+
+脚本从入口头文件出发，把 `--root`（默认是入口所在目录）内被引用的头文件逐个展开到
+引用位置，并跳过已经合并过的文件；系统头文件和第三方库头文件原样保留。生成的
+`guiprobe.h` 可以单独复制到业务工程，用 `#include <guiprobe.h>` 包含，包含路径指向
+它所在目录即可，其余依赖配置与多文件形式相同。
+
+单头文件只打包运行时入口所需的代码（含探针实现），不包含调试端的 `client.h` 和
+命令行；`GUIPROBE_ENABLE`、`GUIPROBE_NO_GLOBAL_ALIAS` 等开关保留。修改任何源头的
+头文件后需要重新运行脚本生成，不要直接修改生成文件。单独的 `runtime_visualizer.h`
+会保留所有 `.inl` 文件与相对路径，因此两条交付路径可以并存。
 
 ## 最小接入步骤
 
