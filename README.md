@@ -13,7 +13,7 @@ Header-Only 窗口运行时开放调试入口，调试端使用独立的 `guipro
 | `source/cli/` | 独立的 `guiprobe.exe` 命令行工具 |
 | `examples/demo.cpp` | 可被命令行驱动的示例程序 |
 | `tests/` | 单元测试、跨进程验收和独立翻译单元测试 |
-| `tools/amalgamate.py` | 将运行时入口递归合并为单个头文件的打包脚本 |
+| `cmake/amalgamate.cmake` | 将运行时入口递归合并为单个头文件的 CMake 打包脚本 |
 | `docs/` | 架构、接入、协议与命令行说明 |
 
 CMake 工程组织参考了
@@ -26,8 +26,8 @@ CMake 工程组织参考了
 - CMake 3.25+、vcpkg，以及支持 OpenGL 4.3 Core 的桌面驱动。
 - vcpkg 清单依赖：`meojson` 5.1.2、`libpng` 1.6.58、`zlib` 1.3.2、`glad` 0.1.36
   （`gl-api-latest`、`extensions` 特性），默认 triplet 为 `x64-windows-static-md`。
-- 外部验收脚本需要 Python 3.10+ 与 Pillow；单头文件打包脚本只需要 Python 3.10+。
-  只构建应用与 C++ 测试时可以不需要 Python。
+- 构建、单头文件打包和 C++ 测试只需要 CMake；只有外部验收脚本 `e2e` 需要
+  Python 3.10+ 与 Pillow。
 
 ## 构建与测试
 
@@ -50,10 +50,10 @@ ctest --preset win-x64-debug --output-on-failure
 提交变化时自动增加补丁版本并写回这两个文件；命令行通过编译定义获取解析出的版本号。
 这两个版本文件的改动需要随代码一起提交；工作区有未提交修改时不会自动改版本号。
 
-如果希望运行 `e2e` 和单头文件验证测试，请让 CMake 找到 Python 3.10+；`e2e` 还需要
-Pillow。也可以在配置前把 `GUIPROBE_PYTHON` 设置为解释器完整路径（或者直接传
-`-DPython3_EXECUTABLE=...`）。找不到 Python 时，配置会跳过这两个验证；Python 存在但
-缺少 Pillow 时只跳过 `e2e`。
+如果希望运行 `e2e`，请让 CMake 找到带 Pillow 的 Python 3.10+，或者在配置前把
+`GUIPROBE_PYTHON` 设置为解释器完整路径（或者直接传 `-DPython3_EXECUTABLE=...`）。
+找不到 Python 或 Pillow 时，配置会给出警告并只跳过 `e2e`；单头文件验证测试由 CMake
+生成，不依赖 Python。
 
 测试包括协议帧、PNG、实例登记与管道、真实 OpenGL 离屏表面、持久会话、端到端命令行
 验收、“两个翻译单元同时包含入口”、“关闭探针后不链接 JSON/PNG 依赖”的独立构建，
@@ -126,20 +126,27 @@ visualizer.initialize(parent_window, {0, 0, view_width, view_height}, true);
 
 `source/interface/guiprobe/` 按职责拆分为多个头文件和实现文件；其中
 `runtime_visualizer.h` 顶部只保留类声明，运行时实现位于 `runtime/visualizer.inl`，
-探针实现位于 `runtime/probe.inl`。需要单文件分发时，可以用脚本把整个运行时入口递归
-合并成一个头文件：
+探针实现位于 `runtime/probe.inl`。需要单文件分发时，可以用 `cmake/amalgamate.cmake`
+把整个运行时入口递归合并成一个头文件。构建目标会生成
+`build/<preset>/generated/guiprobe.h`：
 
 ```powershell
-python tools/amalgamate.py `
-    --entry source/interface/guiprobe/runtime_visualizer.h `
-    --output build/guiprobe.h
+cmake --build --preset win-x64-debug --target guiprobe_single_header
+```
+
+也可以在仓库根目录直接调用：
+
+```powershell
+cmake "-Damalgamate_entry=source/interface/guiprobe/runtime_visualizer.h" `
+      "-Damalgamate_output=build/guiprobe.h" `
+      -P cmake/amalgamate.cmake
 ```
 
 生成的文件包含 `runtime_visualizer` 的声明、实现，以及平台、传输、探针等运行时依赖，
 不包含调试端的 `client.h` 与命令行。第三方依赖仍需业务工程提供；`GUIPROBE_ENABLE`
 开关也保留在单头文件中。把它作为 `#include <guiprobe.h>` 使用，并把生成目录加入包含
-路径即可。脚本只为项目内的相对包含展开内容，系统与第三方头文件保持原样；重复包含只
-合并一次。
+路径即可。脚本只展开 `amalgamate_root`（默认入口所在目录）内的相对包含，系统与第三方
+头文件保持原样；重复包含只合并一次。
 
 ## 文档
 

@@ -33,7 +33,7 @@ AI / 自动化脚本
   纯头文件目录（`guiprobe/`），也是仓库内接口目标（`guiprobe.interface`、`guiprobe.runtime`、
   `guiprobe.client`）的定义位置；`cli/` 生成独立的 `guiprobe.exe`。
 - `runtime_visualizer.h` 顶部只保留类定义与成员声明，方法实现放在
-  `runtime/visualizer.inl`，探针实现放在 `runtime/probe.inl`。`tools/amalgamate.py`
+  `runtime/visualizer.inl`，探针实现放在 `runtime/probe.inl`。`cmake/amalgamate.cmake`
   按引用关系展开项目内头文件，生成单个自包含的运行时头文件，并保留条件编译分支。
 - `tests/` 与 `examples/` 是可选的子目录，由 `BUILD_TESTING` 与 `BUILD_EXAMPLES` 控制。
 - 顶层 `CMakeLists.txt` 使用通用的 `cmake/auto_increment_version.cmake`：配置时比较 Git

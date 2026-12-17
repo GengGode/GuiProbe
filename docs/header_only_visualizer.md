@@ -32,15 +32,22 @@ GuiProbe 的静态库或 DLL，也不要求引入 GuiProbe 的 CMake 工程。�
 在仓库根目录执行：
 
 ```powershell
-python tools/amalgamate.py `
-    --entry source/interface/guiprobe/runtime_visualizer.h `
-    --output build/guiprobe.h
+cmake --build --preset win-x64-debug --target guiprobe_single_header
 ```
 
-脚本从入口头文件出发，把 `--root`（默认是入口所在目录）内被引用的头文件逐个展开到
-引用位置，并跳过已经合并过的文件；系统头文件和第三方库头文件原样保留。生成的
-`guiprobe.h` 可以单独复制到业务工程，用 `#include <guiprobe.h>` 包含，包含路径指向
-它所在目录即可，其余依赖配置与多文件形式相同。
+生成的单头文件位于 `build/win-x64-debug/generated/guiprobe.h`。也可以在仓库根目录直接
+调用 CMake 脚本：
+
+```powershell
+cmake "-Damalgamate_entry=source/interface/guiprobe/runtime_visualizer.h" `
+      "-Damalgamate_output=build/guiprobe.h" `
+      -P cmake/amalgamate.cmake
+```
+
+脚本只依赖 CMake。它从入口头文件出发，把 `amalgamate_root`（默认是入口所在目录）内
+被引用的头文件逐个展开到引用位置，并跳过已经合并过的文件；系统头文件和第三方库头文件
+原样保留。生成的 `guiprobe.h` 可以单独复制到业务工程，用 `#include <guiprobe.h>` 包含，
+包含路径指向它所在目录即可，其余依赖配置与多文件形式相同。
 
 单头文件只打包运行时入口所需的代码（含探针实现），不包含调试端的 `client.h` 和
 命令行；`GUIPROBE_ENABLE` 等开关保留。修改任何源头的

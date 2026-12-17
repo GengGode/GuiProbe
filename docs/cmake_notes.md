@@ -9,6 +9,7 @@
   - `project_setting.cmake`：C++20、输出目录、公共宏和编译选项；
   - `vcpkg_env.cmake`：vcpkg 环境和依赖安装判断；
   - `auto_increment_version.cmake`：读取、递增版本号和记录最近构建的 Git 状态。
+  - `amalgamate.cmake`：通用单头文件合并脚本，入口、输出和根目录通过 `-D` 变量传入。
 - 根 `CMakeLists.txt` 负责项目名、`include` 顺序、`auto_generate_version` 调用、
   `find_package` 以及添加 `source/`、`tests/`、`examples/` 子目录。
 - 项目专属的编译定义和目标配置放在 `source/` 下的 `CMakeLists.txt`。
@@ -128,7 +129,44 @@ overlay 内容变化不会自动触发重装，需要重装时删除对应的 `b
 - 需要其它组合时，通过 `.vcpkg-target-triplet`、`.vcpkg-host-triplet` 或对应环境变量
   指定。
 
-## 五、验证清单
+## 五、单头文件打包
+
+运行时头文件为了便于阅读和分文件维护拆成了多个文件；交付到外部工程时可以使用
+`cmake/amalgamate.cmake` 生成单个自包含头文件。脚本只依赖 CMake，不依赖 Python 或
+其它外部工具。
+
+构建目标：
+
+```powershell
+cmake --build --preset win-x64-debug --target guiprobe_single_header
+```
+
+输出位于 `build/win-x64-debug/generated/guiprobe.h`。也可以在仓库根目录直接调用脚本：
+
+```powershell
+cmake "-Damalgamate_entry=source/interface/guiprobe/runtime_visualizer.h" `
+      "-Damalgamate_output=build/guiprobe.h" `
+      -P cmake/amalgamate.cmake
+```
+
+约定：
+
+- 输入变量使用小写蛇形命名：`amalgamate_entry`、`amalgamate_output` 必填，
+  `amalgamate_root` 可选（默认为入口文件所在目录）。
+- 只展开 `amalgamate_root` 内的相对引号包含，每个文件只合并一次；系统头文件和第三方
+  库头文件保持原样。源文件中的 `#pragma once` 会被移除，并在输出顶部写入一个。
+- 脚本保持项目无关：不出现项目名或项目路径；具体的入口、输出和测试目标由
+  `tests/CMakeLists.txt` 等项目内部 CMake 传入。
+- 全局属性使用 `amalgamate_emitted`、`amalgamate_stack` 等小写蛇形名字；注释和提示
+  信息使用中文。
+- 不要用 `file(STRINGS)` 把代码行拆成 CMake 列表后逐行拼接：包含 `[`、`\` 等字符的
+  代码行可能被 CMake 的列表和转义规则改写（实际遇到过两行被 `;` 拼接）。脚本改为
+  `file(READ)` 读取整文件内容，再用字符串查找和替换处理包含指令。
+- 生成文件放在构建目录，不纳入版本控制；修改源文件后重新生成。CTest 的
+  `single_header` 和 `single_header_off` 会验证生成结果在开启/关闭探针两种配置下都能
+  编译和运行。
+
+## 六、验证清单
 
 修改 CMake 或 vcpkg 脚本后至少验证：
 
@@ -138,9 +176,11 @@ overlay 内容变化不会自动触发重装，需要重装时删除对应的 `b
 3. 设置 overlay 环境变量后再配置，确认仍然跳过；
 4. 在没有 `VCPKG_ROOT` 的临时工程中 include 该脚本，确认不报错并跳过 vcpkg 设置；
 5. 删除 `build` 目录后配置，确认能从干净状态重新安装和构建；
-6. 运行完整构建和测试（当前为 9 项）。
+6. 运行完整构建和测试（当前为 11 项）。
+7. 构建 `guiprobe_single_header` 目标，确认生成 `build/win-x64-debug/generated/guiprobe.h`
+   且 `single_header`、`single_header_off` 测试通过。
 
-## 六、协作与重构经验
+## 七、协作与重构经验
 
 - 已有模板脚本和机制先复用，再考虑改动；“参考模板架构”不等于重新设计。
 - 用户说“目录不要和项目耦合”时，先确认边界：通常只要求通用脚本不出现项目命名和
@@ -153,4 +193,3 @@ overlay 内容变化不会自动触发重装，需要重装时删除对应的 `b
 - 可读性也很重要：配置项集中且放在显眼位置，自定义名字遵守统一命名规则，注释使用
   中文，不要让阅读脚本的人需要在上百行逻辑里寻找最终生效的变量。
 - 文档、注释和提交信息使用中文；提交可保留 `Co-authored-by: DeepSeek` 协作署名。
-
