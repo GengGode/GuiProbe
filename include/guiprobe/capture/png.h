@@ -6,7 +6,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <limits>
 #include <new>
 #include <span>
@@ -31,22 +30,6 @@ inline std::size_t checked_size(std::int64_t width, std::int64_t height)
     return pixels * 4;
 }
 
-inline void validate_header(std::span<const std::uint8_t> input)
-{
-    if (input.size() < 33 || png_sig_cmp(input.data(), 0, 8) != 0)
-        throw std::runtime_error("invalid PNG signature");
-    if (png_get_uint_32(input.data() + 8) != 13 || std::memcmp(input.data() + 12, "IHDR", 4) != 0)
-        throw std::runtime_error("invalid PNG IHDR chunk");
-    const auto width = png_get_uint_32(input.data() + 16);
-    const auto height = png_get_uint_32(input.data() + 20);
-    checked_size(width, height);
-    if (input[24] != 8)
-        throw std::runtime_error("PNG must use 8-bit channels");
-    if (input[25] != 6)
-        throw std::runtime_error("PNG must be RGBA");
-    if (input[28] != 0)
-        throw std::runtime_error("interlaced PNG is not supported");
-}
 }
 
 // Encodes tightly packed, top-left-origin RGBA8 pixels. The returned buffer owns the PNG.
@@ -80,10 +63,6 @@ catch (const std::bad_alloc&)
 [[nodiscard]] inline std::vector<std::uint8_t> decode_png(std::span<const std::uint8_t> input, int width, int height) try
 {
     const auto expected = png_detail::checked_size(width, height);
-    png_detail::validate_header(input);
-    if (png_get_uint_32(input.data() + 16) != static_cast<png_uint_32>(width)
-        || png_get_uint_32(input.data() + 20) != static_cast<png_uint_32>(height))
-        throw std::runtime_error("PNG dimensions do not match");
     if (input.size() > wire::binary_limit)
         throw std::length_error("PNG exceeds the transfer limit");
 
@@ -94,6 +73,11 @@ catch (const std::bad_alloc&)
     image.format = PNG_FORMAT_RGBA;
     if (!png_image_begin_read_from_memory(&image, input.data(), input.size()))
         throw std::runtime_error(std::string("PNG decoding failed: ") + image.message);
+    if (image.width != static_cast<png_uint_32>(width) || image.height != static_cast<png_uint_32>(height))
+    {
+        png_image_free(&image);
+        throw std::runtime_error("PNG dimensions do not match");
+    }
 
     std::vector<std::uint8_t> rgba(expected);
     if (!png_image_finish_read(&image, nullptr, rgba.data(), 0, nullptr))
@@ -110,4 +94,3 @@ catch (const std::bad_alloc&)
     throw std::length_error("not enough memory for PNG decoding");
 }
 }
-

@@ -8,3 +8,5 @@ endfunction()
 
 gui_add_test(wire)
 gui_add_test(png PNG::PNG ZLIB::ZLIB)
+gui_add_test(transport meojson::meojson)
+set_tests_properties(transport PROPERTIES ENVIRONMENT "GUIPROBE_REGISTRY_DIR=${CMAKE_CURRENT_BINARY_DIR}/transport-registry")
