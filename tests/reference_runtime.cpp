@@ -40,6 +40,30 @@ bool wait_until(predicate&& condition, std::chrono::milliseconds timeout = 8000m
     }
 }
 
+bool wait_until_frame_quiet(const std::atomic<int>& frames, std::chrono::milliseconds quiet = 300ms,
+                            std::chrono::milliseconds timeout = 5000ms)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    int last = frames.load();
+    auto stable_since = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(5ms);
+        const int current = frames.load();
+        const auto now = std::chrono::steady_clock::now();
+        if (current != last)
+        {
+            last = current;
+            stable_since = now;
+        }
+        else if (now - stable_since >= quiet)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 struct host_window_handle
 {
     HWND value = nullptr;
@@ -164,7 +188,7 @@ int channel(float value)
     return static_cast<int>(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f);
 }
 
-void check_texture(unsigned int texture, int width, int height, color expected)
+void check_texture(const char* stage, unsigned int texture, int width, int height, color expected)
 {
     REQUIRE(texture != 0);
     REQUIRE(width > 0 && height > 0);
@@ -178,6 +202,17 @@ void check_texture(unsigned int texture, int width, int height, color expected)
     const int want_b = channel(expected.b);
     const auto check_pixel = [&](std::size_t pixel_index) {
         const auto base = pixel_index * 4;
+        const int got_r = pixels[base];
+        const int got_g = pixels[base + 1];
+        const int got_b = pixels[base + 2];
+        const int got_a = pixels[base + 3];
+        if (std::abs(got_r - want_r) > 4 || std::abs(got_g - want_g) > 4 || std::abs(got_b - want_b) > 4
+            || std::abs(got_a - 255) > 1)
+        {
+            std::fprintf(stderr,
+                         "texture mismatch [%s] size=%dx%d pixel=%zu expect=(%d,%d,%d,255) got=(%d,%d,%d,%d)\n",
+                         stage, width, height, pixel_index, want_r, want_g, want_b, got_r, got_g, got_b, got_a);
+        }
         REQUIRE(std::abs(static_cast<int>(pixels[base]) - want_r) <= 4);
         REQUIRE(std::abs(static_cast<int>(pixels[base + 1]) - want_g) <= 4);
         REQUIRE(std::abs(static_cast<int>(pixels[base + 2]) - want_b) <= 4);
@@ -371,6 +406,13 @@ void test_window()
     REQUIRE(event_thread.load() != render_thread.load());
     REQUIRE(render_task_thread.load() == render_thread.load());
 
+    REQUIRE(wait_until_frame_quiet(frame_calls));
+    const int continuous_before = frame_calls.load();
+    rv.set_continuous_render(true);
+    REQUIRE(wait_until([&] { return frame_calls.load() >= continuous_before + 2; }));
+    rv.set_continuous_render(false);
+    REQUIRE(wait_until_frame_quiet(frame_calls));
+
     const HWND window = static_cast<HWND>(rv.native_window());
     REQUIRE(window != nullptr);
     close_allowed.store(false);
@@ -493,7 +535,6 @@ void test_texture()
         REQUIRE(resize_w.load() == 64);
         REQUIRE(resize_h.load() == 48);
 
-        rv.request_redraw();
         REQUIRE(wait_until([&] { return frame_calls.load() >= 1; }));
         REQUIRE(render_thread.load() != 0);
         REQUIRE(render_thread.load() != GetCurrentThreadId());
@@ -512,7 +553,7 @@ void test_texture()
         REQUIRE(target_w.load() == 64);
         REQUIRE(target_h.load() == 48);
         REQUIRE(target_fbo.load() != 0);
-        check_texture(texture, width, height, current_color.load());
+        check_texture("blue", texture, width, height, current_color.load());
         lease.release();
 
         current_color.store(color{0.0f, 1.0f, 0.0f});
@@ -526,7 +567,7 @@ void test_texture()
         held_lease.held = true;
         REQUIRE(width == 64);
         REQUIRE(height == 48);
-        check_texture(texture, width, height, current_color.load());
+        check_texture("green", texture, width, height, current_color.load());
 
         current_color.store(color{1.0f, 0.0f, 0.0f});
         rv.request_redraw();
@@ -546,7 +587,7 @@ void test_texture()
         red_lease.held = true;
         REQUIRE(width == 64);
         REQUIRE(height == 48);
-        check_texture(texture, width, height, current_color.load());
+        check_texture("red", texture, width, height, current_color.load());
         red_lease.release();
 
         current_color.store(color{0.1f, 0.2f, 0.3f});
@@ -567,7 +608,7 @@ void test_texture()
         REQUIRE(resize_h.load() == 80);
         REQUIRE(target_w.load() == 96);
         REQUIRE(target_h.load() == 80);
-        check_texture(texture, width, height, current_color.load());
+        check_texture("resize", texture, width, height, current_color.load());
         resized_lease.release();
 
         rv.set_display_scale(1.25f);
@@ -577,6 +618,13 @@ void test_texture()
         rv.post_char(0x41);
         REQUIRE(wait_until([&] { return motion_calls.load() >= 1 && char_calls.load() >= 1; }));
         REQUIRE(input_thread.load() == render_thread.load());
+
+        REQUIRE(wait_until_frame_quiet(frame_calls));
+        const int continuous_before = frame_calls.load();
+        rv.set_continuous_render(true);
+        REQUIRE(wait_until([&] { return frame_calls.load() >= continuous_before + 2; }));
+        rv.set_continuous_render(false);
+        REQUIRE(wait_until_frame_quiet(frame_calls));
 
         rv.destroy();
         REQUIRE(!rv.running());

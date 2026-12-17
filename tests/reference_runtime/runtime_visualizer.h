@@ -84,14 +84,14 @@ struct runtime_visualizer
     // 仅纹理模式；窗口模式自动获取系统缩放比例
     void set_display_scale(float scale);
 
+    // 开启后每帧完成后自动继续渲染
+    void set_continuous_render(bool auto_render);
+
     // ---- 任务与重绘 ----
     // 以下接口可从任意线程调用
 
-    // 多次请求可合并，在渲染回调中再次请求可持续出帧
+    // 多次请求可合并，立即请求一帧
     void request_redraw();
-
-    // 纹理模式的宿主帧信号，非阻塞，不强制重绘静止画面
-    void host_frame();
 
     // 仅窗口模式，在事件线程执行，不用于耗时工作
     void enqueue_event(std::function<void()> func);
@@ -322,6 +322,7 @@ struct runtime_visualizer::impl_t
     std::mutex setup;
     bool started = false;
     std::atomic<bool> live{false}, texture{false}, render_done{false};
+    std::atomic<bool> continuous{false};
     std::atomic<void*> native{nullptr};
     std::atomic<float> dpi{1.0f};
     std::thread worker;
@@ -329,9 +330,7 @@ struct runtime_visualizer::impl_t
     std::atomic_flag signaled = ATOMIC_FLAG_INIT;
     bool init_ok = false;
     tbb::concurrent_queue<task> events, tasks;
-    enum : unsigned { work = 1, redraw = 2, tick = 4, animation = 8 };
-    std::atomic<unsigned> pending{0};
-    inline static thread_local impl_t* drawing = nullptr;
+    std::atomic<bool> pending{false};
     alignas(word_ref::required_alignment) std::uint64_t published_slot = 0;
 
     // 下列输入、尺寸和绘制状态只在渲染线程访问
@@ -358,26 +357,26 @@ struct runtime_visualizer::impl_t
         }
     }
 
-    void wake(unsigned bits)
+    void wake()
     {
-        pending.fetch_or(bits, std::memory_order_release);
+        pending.store(true, std::memory_order_release);
         pending.notify_one();
     }
 
     void stop()
     {
         live.store(false);
-        wake(work);
+        wake();
         if (!texture)
             wake_event();
     }
 
-    void push(task f, bool dirty = true)
+    void push(task f)
     {
         if (!f || !live)
             return;
         tasks.push(std::move(f));
-        wake(dirty ? work | redraw : work);
+        wake();
     }
 
     void event(task f)
@@ -396,7 +395,7 @@ struct runtime_visualizer::impl_t
             f();
         if (!q.empty())
         {
-            if (render_side) wake(work | redraw);
+            if (render_side) wake();
             else wake_event();
         }
     }
@@ -453,7 +452,7 @@ struct runtime_visualizer::impl_t
         push([this] {
             if (!cb.close || cb.close()) stop();
             else closing.store(false);
-        }, false);
+        });
     }
 
     void cancel_input(bool keyboard)
@@ -621,8 +620,13 @@ struct runtime_visualizer::impl_t
             SPDLOG_ERROR("渲染尺寸 {}×{} 超出上限 {}", width, height, max_extent);
             return;
         }
+        // 帧节奏优先使用平台的呈现同步：Windows 用 DwmFlush，Linux 窗口模式用
+        // 交换缓冲的垂直同步；Linux 纹理模式两者都没有时退回固定休眠。
 #ifdef _WIN32
         if (FAILED(DwmFlush()))
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+#else
+        if (texture || !swap_sync)
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
 #endif
         image& out = writable();
@@ -1031,6 +1035,7 @@ struct runtime_visualizer::impl_t
     XIC ic = nullptr;
     int signal = -1, screen = 0;
     bool mapped = false;
+    bool swap_sync = false;
     int client_w = 0, client_h = 0;
     std::array<bool, 256> pressed{};
     Atom wm_delete = 0, wm_protocols = 0;
@@ -1191,10 +1196,23 @@ struct runtime_visualizer::impl_t
         auto ext = reinterpret_cast<ext_fn>(proc("glXSwapIntervalEXT"));
         auto mesa = reinterpret_cast<mesa_fn>(proc("glXSwapIntervalMESA"));
         auto sgi = reinterpret_cast<sgi_fn>(proc("glXSwapIntervalSGI"));
-        if (extension("GLX_EXT_swap_control") && ext) ext(gl, drawable, 1);
-        else if (extension("GLX_MESA_swap_control") && mesa && mesa(1) == 0) return;
-        else if (extension("GLX_SGI_swap_control") && sgi && sgi(1) == 0) return;
-        else SPDLOG_WARN("无法设置 GLX 交换间隔，使用驱动默认值");
+        if (extension("GLX_EXT_swap_control") && ext)
+        {
+            ext(gl, drawable, 1);
+            swap_sync = true;
+        }
+        else if (extension("GLX_MESA_swap_control") && mesa && mesa(1) == 0)
+        {
+            swap_sync = true;
+        }
+        else if (extension("GLX_SGI_swap_control") && sgi && sgi(1) == 0)
+        {
+            swap_sync = true;
+        }
+        else
+        {
+            SPDLOG_WARN("无法设置 GLX 交换间隔，退回固定休眠限速");
+        }
     }
     void unbind() { glXMakeContextCurrent(gl, None, None, nullptr); }
     void swap() { glXSwapBuffers(gl, drawable); }
@@ -1504,24 +1522,28 @@ struct runtime_visualizer::impl_t
         });
     }
 
+    bool can_render() const noexcept
+    {
+        if (!visible || !cb.draw || (!texture && native.load(std::memory_order_acquire) == nullptr))
+            return false;
+        return width > 0 && height > 0 && width <= max_extent && height <= max_extent;
+    }
+
     void render_loop()
     {
-        bool animate = false;
-        wake(redraw);
+        wake();
         while (live)
         {
-            pending.wait(0, std::memory_order_acquire);
-            auto bits = pending.exchange(0, std::memory_order_acq_rel);
+            pending.wait(false, std::memory_order_acquire);
+            const bool woken = pending.exchange(false, std::memory_order_acq_rel);
             if (!live) break;
-            if (bits & work) drain(tasks, true);
+            if (!woken) continue;
+            drain(tasks, true);
             if (!live) break;
-            animate = animate || (bits & animation);
-            if (!(bits & redraw) && !(animate && (bits & tick)))
-                continue;
-            animate = false;
-            drawing = this;
             frame();
-            drawing = nullptr;
+            if (!live) break;
+            if (continuous.load(std::memory_order_acquire) && can_render())
+                wake();
         }
     }
 
@@ -1557,7 +1579,6 @@ struct runtime_visualizer::impl_t
         catch (const std::exception& e) { SPDLOG_ERROR("渲染线程错误：{}", e.what()); }
         catch (...) { SPDLOG_ERROR("渲染线程遇到未知异常"); }
 
-        drawing = nullptr;
         stop();
         complete(false);
         if (entered)
@@ -1731,23 +1752,16 @@ inline void runtime_visualizer::set_display_scale(float scale)
     if (std::isfinite(scale) && scale > 0)
         impl->configure(impl_t::change::scale, [scale](auto& c) { c.scale = scale; });
 }
+inline void runtime_visualizer::set_continuous_render(bool auto_render)
+{
+    impl->continuous.store(auto_render, std::memory_order_release);
+    if (auto_render && impl->live)
+        impl->wake();
+}
 inline void runtime_visualizer::request_redraw()
 {
     if (!impl->live) return;
-#ifndef _WIN32
-    if (impl->texture && impl_t::drawing == impl.get())
-    {
-        impl->wake(impl_t::animation);
-        return;
-    }
-#endif
-    impl->wake(impl_t::redraw);
-}
-inline void runtime_visualizer::host_frame()
-{
-#ifndef _WIN32
-    if (impl->live && impl->texture) impl->wake(impl_t::tick);
-#endif
+    impl->wake();
 }
 inline void runtime_visualizer::enqueue_event(std::function<void()> f)
 {
@@ -1853,4 +1867,3 @@ inline void runtime_visualizer::post_drop(int count, const char* const* paths, d
         if (paths[i]) owned.emplace_back(paths[i]);
     if (!owned.empty()) impl->files(std::move(owned), x, y);
 }
-
