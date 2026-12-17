@@ -60,3 +60,37 @@ set_tests_properties(standalone_on PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
 gui_add_test(embedded guiprobe.runtime guiprobe.client)
 set_tests_properties(embedded PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
     ENVIRONMENT "GUIPROBE_REGISTRY_DIR=${CMAKE_CURRENT_BINARY_DIR}/embedded-registry")
+
+if(Python3_Interpreter_FOUND)
+    set(gui_single_header "${CMAKE_BINARY_DIR}/generated/guiprobe.h")
+    file(GLOB_RECURSE gui_interface_headers CONFIGURE_DEPENDS
+        "${CMAKE_SOURCE_DIR}/source/interface/guiprobe/*.h"
+        "${CMAKE_SOURCE_DIR}/source/interface/guiprobe/*.inl")
+    add_custom_command(
+        OUTPUT "${gui_single_header}"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/amalgamate.py"
+            --entry "${CMAKE_SOURCE_DIR}/source/interface/guiprobe/runtime_visualizer.h"
+            --output "${gui_single_header}"
+        DEPENDS "${CMAKE_SOURCE_DIR}/tools/amalgamate.py" ${gui_interface_headers}
+        COMMENT "生成单头文件 guiprobe.h"
+        VERBATIM)
+    add_custom_target(guiprobe_single_header DEPENDS "${gui_single_header}")
+
+    add_executable(single_header_test single_header.cpp)
+    set_cxx_compile_options(single_header_test)
+    target_include_directories(single_header_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
+    target_link_libraries(single_header_test PRIVATE guiprobe.runtime)
+    add_dependencies(single_header_test guiprobe_single_header)
+    add_test(NAME single_header COMMAND single_header_test)
+    set_tests_properties(single_header PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
+        ENVIRONMENT "GUIPROBE_REGISTRY_DIR=${CMAKE_CURRENT_BINARY_DIR}/single-header-registry")
+
+    add_executable(single_header_off_test single_header.cpp)
+    set_cxx_compile_options(single_header_off_test)
+    target_compile_definitions(single_header_off_test PRIVATE GUIPROBE_ENABLE=0)
+    target_include_directories(single_header_off_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
+    target_link_libraries(single_header_off_test PRIVATE glad::glad opengl32 user32 gdi32)
+    add_dependencies(single_header_off_test guiprobe_single_header)
+    add_test(NAME single_header_off COMMAND single_header_off_test)
+    set_tests_properties(single_header_off PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+endif()
