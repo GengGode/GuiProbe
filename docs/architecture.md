@@ -32,7 +32,8 @@ AI / 自动化脚本
 - `source/` 通过 `auto_add_all_subdirectory()` 收集子目录。`interface` 提供纯头文件包含
   路径；`runtime` 和 `client` 是仓库内使用的接口目标；`cli` 生成独立的 `guiprobe.exe`。
 - `tests/` 与 `examples/` 是可选的子目录，由 `BUILD_TESTING` 与 `BUILD_EXAMPLES` 控制。
-- `.version` 是版本唯一来源，配置阶段生成 `guiprobe_version.h` 和构建标识，不写回源码。
+- 顶层 `CMakeLists.txt` 以 `.version` 为版本唯一来源，配置阶段生成 `guiprobe_version.h`
+  和构建标识，不写回源码；`cmake/` 只存放与具体项目无关的通用脚本。
 
 ## 运行时边界
 
@@ -86,4 +87,3 @@ AI / 自动化脚本
 
 当前不提供跨平台抽象、ImGui 自动识别、共享纹理或远程监听。调试命令只操作 `main` 表面，
 不合成外层宿主窗口。
-
