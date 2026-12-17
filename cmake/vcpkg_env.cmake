@@ -1,120 +1,132 @@
-# vcpkg configuration. This file must be included before project().
+# vcpkg 配置脚本，必须在 project() 之前 include。
 #
-# Local configuration files in the project root override environment variables:
+# 项目根目录下的本地配置文件会覆盖同名环境变量：
 #   .vcpkg-root
 #   .vcpkg-target-triplet
 #   .vcpkg-host-triplet
 #   .vcpkg-binary-sources
 #   .vcpkg-overlay-ports
 #
-# If VCPKG_ROOT is not configured, this file does nothing: no toolchain is selected
-# and no install is requested. After project() and all find_package() calls have
-# succeeded, call vcpkg_record_dependencies() so the next configure can skip
-# running vcpkg install while vcpkg.json is unchanged.
+# 如果既没有 .vcpkg-root 也没有环境变量 VCPKG_ROOT，本脚本不做任何事：
+# 不选择工具链，也不请求安装依赖。
+# 在 project() 和所有 find_package() 成功之后调用 vcpkgRecordDependencies()，
+# 下次配置时如果 vcpkg.json 没有变化，就可以跳过 vcpkg install。
+#
+# 注意：CMAKE_*、VCPKG_*、ENV{...} 是 CMake 和 vcpkg 规定的名字，
+# 大小写和拼写必须保持原样，下面的自定义变量和函数使用小驼峰命名。
 
-set(_vcpkg_active OFF)
+set(vcpkgActive OFF)
 
-function(_vcpkg_read_first_line path out_var)
-    set(content "")
-    if(EXISTS "${path}")
-        file(STRINGS "${path}" content LIMIT_COUNT 1)
-        string(STRIP "${content}" content)
+# 读取配置文件的第一行，并去掉首尾空白。
+function(vcpkgReadFirstLine configPath resultVariable)
+    set(lineContent "")
+    if(EXISTS "${configPath}")
+        file(STRINGS "${configPath}" lineContent LIMIT_COUNT 1)
+        string(STRIP "${lineContent}" lineContent)
     endif()
-    set(${out_var} "${content}" PARENT_SCOPE)
+    set(${resultVariable} "${lineContent}" PARENT_SCOPE)
 endfunction()
 
-_vcpkg_read_first_line("${CMAKE_CURRENT_SOURCE_DIR}/.vcpkg-root" _vcpkg_local_root)
-if(_vcpkg_local_root)
-    set(ENV{VCPKG_ROOT} "${_vcpkg_local_root}")
-    message(STATUS "VCPKG_ROOT: ${_vcpkg_local_root} (from .vcpkg-root)")
+# 优先读取项目根目录的 .vcpkg-root，其次使用环境变量。
+vcpkgReadFirstLine("${CMAKE_CURRENT_SOURCE_DIR}/.vcpkg-root" localVcpkgRoot)
+if(localVcpkgRoot)
+    set(ENV{VCPKG_ROOT} "${localVcpkgRoot}")
+    message(STATUS "VCPKG_ROOT 来自 .vcpkg-root：${localVcpkgRoot}")
 elseif(DEFINED ENV{VCPKG_ROOT} AND NOT "$ENV{VCPKG_ROOT}" STREQUAL "")
-    message(STATUS "VCPKG_ROOT: $ENV{VCPKG_ROOT} (from environment)")
+    message(STATUS "VCPKG_ROOT 来自环境变量：$ENV{VCPKG_ROOT}")
 else()
-    message(STATUS "VCPKG_ROOT is not set, skipping vcpkg setup")
+    message(STATUS "未配置 VCPKG_ROOT，跳过 vcpkg 设置")
 endif()
 
-if(_vcpkg_local_root OR (DEFINED ENV{VCPKG_ROOT} AND NOT "$ENV{VCPKG_ROOT}" STREQUAL ""))
-    set(_vcpkg_active ON)
+if(localVcpkgRoot OR (DEFINED ENV{VCPKG_ROOT} AND NOT "$ENV{VCPKG_ROOT}" STREQUAL ""))
+    set(vcpkgActive ON)
 
-    _vcpkg_read_first_line("${CMAKE_CURRENT_SOURCE_DIR}/.vcpkg-target-triplet" _vcpkg_target_triplet)
-    if(_vcpkg_target_triplet)
-        set(ENV{VCPKG_TARGET_TRIPLET} "${_vcpkg_target_triplet}")
+    # 目标依赖使用的 triplet；未指定时默认使用静态库加动态运行库的版本。
+    vcpkgReadFirstLine("${CMAKE_CURRENT_SOURCE_DIR}/.vcpkg-target-triplet" targetTripletFromFile)
+    if(targetTripletFromFile)
+        set(ENV{VCPKG_TARGET_TRIPLET} "${targetTripletFromFile}")
     elseif(NOT DEFINED ENV{VCPKG_TARGET_TRIPLET} OR "$ENV{VCPKG_TARGET_TRIPLET}" STREQUAL "")
         set(ENV{VCPKG_TARGET_TRIPLET} "x64-windows-static-md")
     endif()
-    _vcpkg_read_first_line("${CMAKE_CURRENT_SOURCE_DIR}/.vcpkg-host-triplet" _vcpkg_host_triplet)
-    if(_vcpkg_host_triplet)
-        set(ENV{VCPKG_HOST_TRIPLET} "${_vcpkg_host_triplet}")
+
+    # 构建期宿主工具使用的 triplet；与最终依赖的静态/动态无关。
+    vcpkgReadFirstLine("${CMAKE_CURRENT_SOURCE_DIR}/.vcpkg-host-triplet" hostTripletFromFile)
+    if(hostTripletFromFile)
+        set(ENV{VCPKG_HOST_TRIPLET} "${hostTripletFromFile}")
     elseif(NOT DEFINED ENV{VCPKG_HOST_TRIPLET} OR "$ENV{VCPKG_HOST_TRIPLET}" STREQUAL "")
         set(ENV{VCPKG_HOST_TRIPLET} "x64-windows")
     endif()
 
+    # 二进制缓存源和 overlay ports 也支持写在项目根目录的文本文件里。
     foreach(pair IN ITEMS "VCPKG_BINARY_SOURCES;.vcpkg-binary-sources" "VCPKG_OVERLAY_PORTS;.vcpkg-overlay-ports")
-        list(GET pair 0 var_name)
-        list(GET pair 1 file_name)
-        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${file_name}")
-            file(READ "${CMAKE_CURRENT_SOURCE_DIR}/${file_name}" content)
-            string(STRIP "${content}" content)
-            set(ENV{${var_name}} "${content}")
+        list(GET pair 0 varName)
+        list(GET pair 1 fileName)
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${fileName}")
+            file(READ "${CMAKE_CURRENT_SOURCE_DIR}/${fileName}" fileContent)
+            string(STRIP "${fileContent}" fileContent)
+            set(ENV{${varName}} "${fileContent}")
         endif()
     endforeach()
 
+    # 优先保留外部指定的工具链，只有没有指定时才使用 vcpkg 的工具链。
     if(NOT CMAKE_TOOLCHAIN_FILE)
         if(DEFINED ENV{CMAKE_TOOLCHAIN_FILE} AND NOT "$ENV{CMAKE_TOOLCHAIN_FILE}" STREQUAL "")
-            set(CMAKE_TOOLCHAIN_FILE "$ENV{CMAKE_TOOLCHAIN_FILE}" CACHE FILEPATH "External toolchain file")
+            set(CMAKE_TOOLCHAIN_FILE "$ENV{CMAKE_TOOLCHAIN_FILE}" CACHE FILEPATH "外部工具链文件")
         else()
-            file(TO_CMAKE_PATH "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" _vcpkg_toolchain_file)
-            if(NOT EXISTS "${_vcpkg_toolchain_file}")
-                message(FATAL_ERROR "vcpkg toolchain not found: ${_vcpkg_toolchain_file}")
+            file(TO_CMAKE_PATH "$ENV{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" vcpkgToolchainFile)
+            if(NOT EXISTS "${vcpkgToolchainFile}")
+                message(FATAL_ERROR "找不到 vcpkg 工具链文件：${vcpkgToolchainFile}")
             endif()
-            set(CMAKE_TOOLCHAIN_FILE "${_vcpkg_toolchain_file}" CACHE FILEPATH "vcpkg toolchain file")
+            set(CMAKE_TOOLCHAIN_FILE "${vcpkgToolchainFile}" CACHE FILEPATH "vcpkg 工具链文件")
         endif()
     endif()
 
-    set(VCPKG_MANIFEST_MODE ON CACHE BOOL "Use vcpkg manifest mode" FORCE)
-    set(VCPKG_APPLOCAL_DEPS ON CACHE BOOL "Copy dependent DLLs next to binaries" FORCE)
-    set(VCPKG_INSTALLED_DIR "${CMAKE_BINARY_DIR}/vcpkg_installed" CACHE PATH "Installed vcpkg packages" FORCE)
-    set(VCPKG_TARGET_TRIPLET "$ENV{VCPKG_TARGET_TRIPLET}" CACHE STRING "vcpkg target triplet" FORCE)
-    set(VCPKG_HOST_TRIPLET "$ENV{VCPKG_HOST_TRIPLET}" CACHE STRING "vcpkg host triplet" FORCE)
-    set(VCPKG_MANIFEST_DIR "${CMAKE_SOURCE_DIR}" CACHE PATH "Directory containing vcpkg.json")
+    # 以下 VCPKG_* 变量名由 vcpkg 工具链约定，必须保持大写。
+    set(VCPKG_MANIFEST_MODE ON CACHE BOOL "使用 vcpkg 清单模式" FORCE)
+    set(VCPKG_APPLOCAL_DEPS ON CACHE BOOL "将依赖的 DLL 复制到可执行文件旁边" FORCE)
+    set(VCPKG_INSTALLED_DIR "${CMAKE_BINARY_DIR}/vcpkg_installed" CACHE PATH "vcpkg 依赖安装目录" FORCE)
+    set(VCPKG_TARGET_TRIPLET "$ENV{VCPKG_TARGET_TRIPLET}" CACHE STRING "vcpkg 目标 triplet" FORCE)
+    set(VCPKG_HOST_TRIPLET "$ENV{VCPKG_HOST_TRIPLET}" CACHE STRING "vcpkg 宿主 triplet" FORCE)
+    set(VCPKG_MANIFEST_DIR "${CMAKE_SOURCE_DIR}" CACHE PATH "存放 vcpkg.json 的目录")
 
-    set(_vcpkg_manifest "${VCPKG_MANIFEST_DIR}/vcpkg.json")
-    set(_vcpkg_status "${VCPKG_INSTALLED_DIR}/vcpkg/status")
-    set(_vcpkg_state "${CMAKE_BINARY_DIR}/vcpkg-installed-manifest.json")
-    if(EXISTS "${_vcpkg_manifest}")
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_vcpkg_manifest}")
+    set(manifestFile "${VCPKG_MANIFEST_DIR}/vcpkg.json")
+    set(installStatusFile "${VCPKG_INSTALLED_DIR}/vcpkg/status")
+    # 安装成功后保存一份 vcpkg.json 的副本，用来判断下次配置是否还要安装。
+    set(installStateFile "${CMAKE_BINARY_DIR}/vcpkg-installed-manifest.json")
+    if(EXISTS "${manifestFile}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${manifestFile}")
     endif()
 
-    # Skip the install when the installed tree exists and the manifest content is
-    # the same as the one recorded after the last successful installation. Overlay
-    # contents are intentionally not tracked; delete the build directory to reinstall.
-    set(_vcpkg_install ON)
-    if(EXISTS "${_vcpkg_state}"
-       AND EXISTS "${_vcpkg_status}"
-       AND EXISTS "${_vcpkg_manifest}"
+    # 如果已安装的目录存在，并且 vcpkg.json 的内容与上次成功安装后记录的一致，
+    # 就不再调用 vcpkg install。overlay 内容不参与比较，修改 overlay 后需要删除
+    # 构建目录来重新安装。
+    set(vcpkgInstall ON)
+    if(EXISTS "${installStateFile}"
+       AND EXISTS "${installStatusFile}"
+       AND EXISTS "${manifestFile}"
        AND IS_DIRECTORY "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share")
-        file(READ "${_vcpkg_manifest}" _vcpkg_manifest_content)
-        file(READ "${_vcpkg_state}" _vcpkg_recorded_content)
-        if(_vcpkg_manifest_content STREQUAL _vcpkg_recorded_content)
-            set(_vcpkg_install OFF)
-            message(STATUS "vcpkg dependencies unchanged, skipping install")
+        file(READ "${manifestFile}" currentManifest)
+        file(READ "${installStateFile}" recordedManifest)
+        if(currentManifest STREQUAL recordedManifest)
+            set(vcpkgInstall OFF)
+            message(STATUS "vcpkg 依赖未变化，跳过安装")
         endif()
     endif()
-    set(VCPKG_MANIFEST_INSTALL "${_vcpkg_install}" CACHE BOOL "Install manifest dependencies during configure" FORCE)
-    if(_vcpkg_install)
-        file(REMOVE "${_vcpkg_state}")
+    set(VCPKG_MANIFEST_INSTALL "${vcpkgInstall}" CACHE BOOL "配置时自动安装清单依赖" FORCE)
+    if(vcpkgInstall)
+        file(REMOVE "${installStateFile}")
     endif()
 endif()
 
-# Call after project() and after all find_package() calls have succeeded.
-function(vcpkg_record_dependencies)
-    if(NOT _vcpkg_active)
+# 在 project() 和所有 find_package() 成功之后调用。
+function(vcpkgRecordDependencies)
+    if(NOT vcpkgActive)
         return()
     endif()
-    if(_vcpkg_install AND EXISTS "${_vcpkg_manifest}" AND EXISTS "${_vcpkg_status}")
-        file(READ "${_vcpkg_manifest}" _vcpkg_manifest_content)
-        file(WRITE "${_vcpkg_state}" "${_vcpkg_manifest_content}")
-        message(STATUS "vcpkg dependencies recorded in ${_vcpkg_state}")
+    if(vcpkgInstall AND EXISTS "${manifestFile}" AND EXISTS "${installStatusFile}")
+        file(READ "${manifestFile}" currentManifest)
+        file(WRITE "${installStateFile}" "${currentManifest}")
+        message(STATUS "已记录 vcpkg 依赖安装状态：${installStateFile}")
     endif()
 endfunction()
 

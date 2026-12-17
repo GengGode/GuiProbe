@@ -40,7 +40,7 @@ ctest --preset win-x64-debug --output-on-failure
 ```
 
 首次配置会按 `vcpkg.json` 自动安装依赖到 `build/win-x64-debug/vcpkg_installed`。已安装
-状态存在且 `vcpkg.json` 内容未变化时，配置会输出 `vcpkg dependencies unchanged, skipping install`
+状态存在且 `vcpkg.json` 内容未变化时，配置会输出 `vcpkg 依赖未变化，跳过安装`
 并跳过安装；overlay 内容变化不会单独触发重装，需要重新安装时直接删除对应的 `build`
 目录即可。未设置 `VCPKG_ROOT` 或 `.vcpkg-root` 时不会强制使用 vcpkg，可在外部工具链或
 系统依赖下自行配置。vcpkg 清单默认位于仓库根目录，也可通过 `-DVCPKG_MANIFEST_DIR=<目录>`
