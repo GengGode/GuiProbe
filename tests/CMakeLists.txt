@@ -56,3 +56,7 @@ target_link_libraries(standalone_on_test PRIVATE guiprobe.runtime guiprobe.clien
 add_test(NAME standalone_on COMMAND standalone_on_test)
 set_tests_properties(standalone_on PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
     ENVIRONMENT "GUIPROBE_REGISTRY_DIR=${CMAKE_CURRENT_BINARY_DIR}/standalone-registry")
+
+gui_add_test(embedded guiprobe.runtime guiprobe.client)
+set_tests_properties(embedded PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
+    ENVIRONMENT "GUIPROBE_REGISTRY_DIR=${CMAKE_CURRENT_BINARY_DIR}/embedded-registry")
