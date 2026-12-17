@@ -1,0 +1,120 @@
+# 窗口接入指南
+
+## 交付形式
+
+业务端只需要复制整个 `include/guiprobe/` 目录。它不要求编译 GuiProbe 的 `.cpp`、配置
+GuiProbe 的静态库或 DLL，也不要求引入 GuiProbe 的 CMake 工程。第三方依赖由业务工程自己
+通过 vcpkg 或其它方式提供；调试端仍然使用独立的 `guiprobe.exe`。
+
+当前目标是 Windows x64、C++20、OpenGL 4.3 Core。所有翻译单元必须使用相同的
+`GUIPROBE_ENABLE` 取值，MSVC 建议开启 `/utf-8`。入口默认提供全局类型别名
+`runtime_visualizer`；如果业务中已有同名类型，可以定义 `GUIPROBE_NO_GLOBAL_ALIAS` 后
+使用 `guiprobe::runtime_visualizer`。
+
+## 业务工程依赖
+
+| 配置 | 依赖 |
+| --- | --- |
+| 基础窗口/离屏渲染 | C++20、`glad::glad`（vcpkg `glad` 的 `gl-api-latest`、`extensions` 特性）、`opengl32`、`user32`、`gdi32` |
+| 默认启用探针 | 基础依赖 + `meojson::meojson`、`PNG::PNG`、`ZLIB::ZLIB` |
+| `GUIPROBE_ENABLE=0` | 只需基础依赖 |
+
+如果直接从本仓库取用 CMake 目标，可以使用 `guiprobe.runtime`（完整运行时）和
+`guiprobe.client`（客户端）；复制到其它工程时只需按照上表配置包含路径与链接库。
+
+## 最小接入步骤
+
+1. 复制 `include/guiprobe/`，保留其中的 `.inl` 文件与相对目录。
+2. 保留原有渲染后端和输入处理，在 `register_initialize`、`register_render`、
+   `register_resize`、`register_destroy` 中注册原有回调。
+3. 在初始化之前注册鼠标、光标、滚轮、键盘回调；坐标相对完整视图左上角。
+4. 只在需要调试时、初始化之前调用 `enable_probe`。
+5. 宿主选择嵌入宿主窗口或独立离屏启动；在父窗口销毁前调用 `destroy()`。
+
+```cpp
+#include <guiprobe/runtime_visualizer.h>
+
+visualizer.register_initialize([&] { backend.create_resources(); });
+visualizer.register_render([&](const runtime_visualizer::frame_target& target) {
+    glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
+    backend.resize(target.width, target.height);
+    backend.render();
+});
+visualizer.register_resize([&](int width, int height) {
+    layout.resize(width, height);
+});
+visualizer.register_mouse_button([&](int button, int action, double x, double y, int mods) {
+    input.mouse_button(button, action, x, y, mods);
+});
+
+if (debug_requested)
+    visualizer.enable_probe({.application = "MyViewer"});
+
+visualizer.initialize(parent_window, {0, 0, width, height}, true);
+// 独立离屏：visualizer.initialize_offscreen(width, height);
+```
+
+启动成功后可以在调试端用 `guiprobe list --json` 找到 `application`、PID 对应的会话。
+宿主需要确认运行时就绪时调用 `wait_ready(10s)`；超时不等于实例退出。`failure()` 和
+`rethrow_if_failed()` 用于区分布尔返回的等待超时与后台线程异常。
+
+## 回调与线程约定
+
+- `register_initialize`、`register_resize`、`register_render`、`register_destroy` 在渲染
+  线程同步执行。`register_render` 收到的 `frame_target` 只在当前回调期间借用，尺寸变化
+  后会更换 FBO。
+- `register_mouse_button`、`register_cursor_pos`、`register_scroll`、`register_key` 在事件
+  线程执行。鼠标按钮编号 0/1/2 分别表示左/右/中键，动作 1 表示按下、0 表示释放；
+  键盘使用 GLFW 兼容编号。探针点击复用同一组输入回调，不移动系统鼠标、不抢焦点。
+- `register_probe_state` 和 `register_click_result` 在渲染线程调用。前者必须返回 UTF-8
+  JSON 对象字符串；不注册时截图中的 `state` 为 `{}`。后者返回释放事件命中的业务目标
+  路径，空字符串表示未命中；不注册时响应中的 `hit_reported` 为 `false`，此时
+  `hit:false` 和 `target:null` 不能当成真实未命中。
+- `enqueue_event` 与 `enqueue_render` 可从任意线程调用。渲染队列中的任务在下一次绘制前
+  执行；`request_redraw()` 只唤醒绘制，不重复播放动画。
+- 回调在初始化前注册，捕获对象需要活到 `destroy()` 完成。不要在回调中析构
+  `runtime_visualizer`；从运行时线程调用 `destroy()` 只会请求停止。
+
+## 视图、裁剪与呈现
+
+`initialize(parent, view, visible)` 的 `view` 相对父窗口客户区，`clip` 相对完整视图。嵌入
+模式只为可见的裁剪区域创建屏幕子窗口，但 FBO 始终覆盖完整视图，因此截图不会因裁剪而
+变小。`set_rect(view, clip)` 和 `set_visible(bool)` 通过事件队列更新几何信息。
+离屏模式不要求父窗口、不呈现、不抢焦点，仍然运行相同的消息泵、渲染回调和探针逻辑。
+
+## 探针配置
+
+```cpp
+struct probe_options
+{
+    std::string application;   // 必填，用于实例发现
+    std::string surface = "main";
+    bool allow_shutdown = false;
+};
+```
+
+`enable_probe` 只能在 `initialize` 之前调用一次，`surface` 当前只接受 `"main"`。
+`allow_shutdown` 默认为 `false`，真实业务实例默认不开放远程关闭；只有显式打开后，
+`hello` 才会声明 `shutdown` 操作。
+
+## 关闭探针
+
+在整个宿主目标（包括所有翻译单元）上定义 `GUIPROBE_ENABLE=0`。此时：
+
+- `enable_probe`、`register_probe_state`、`register_click_result` 不执行任何操作；
+- 头文件不包含 `meojson`、`libpng`、`zlib`、管道与协议实现；
+- 基础窗口、离屏 FBO、输入映射和渲染回调仍然可用，只需要基础依赖。
+
+不能在同一进程的不同翻译单元中混用 `GUIPROBE_ENABLE=0/1`。不要为了关闭探针而引入
+`client.h`；客户端只属于调试端。
+
+## 已验证行为
+
+测试中的独立翻译单元用例让两个 `.cpp` 同时包含入口并分别验证：
+
+- 关闭探针时构建和离屏渲染成功，且不链接 JSON/PNG 库；
+- 开启探针时通过命令行客户端完成实例发现、采集、状态读取和关闭。
+
+当前示例只覆盖一个 `main` 表面。若要接入真实业务，建议先用同一个渲染回调验证
+`enable_probe` 打开前后的产物一致，再逐步加入业务状态和命中目标。
+

@@ -1,11 +1,37 @@
 # GuiProbe
 
-GuiProbe is a native Windows GUI debugging toolkit for AI agents and automated tests.
-Applications opt in with a header-only window runtime and expose a small local IPC
-interface that can list instances, send input, resize the view and capture rendered
-frames as PNG together with business state.
+GuiProbe 是面向 AI 和自动化测试的原生 Windows GUI 调试工具。应用通过一个可选启用的
+Header-Only 窗口运行时开放调试入口，调试端使用独立的 `guiprobe.exe` 经本机命名管道
+发现实例、发送输入、调整视图尺寸，并取回同一渲染帧的 PNG 与业务状态。它不接管系统
+鼠标、不采集桌面，也不依赖桌面自动化。
 
-The project is under construction.
+## 组成
+
+| 路径 | 内容 |
+| --- | --- |
+| `include/guiprobe/` | 业务端复制的纯头文件运行时、客户端与服务端实现 |
+| `source/cli/` | 独立的 `guiprobe.exe` 命令行工具 |
+| `source/runtime/`、`source/client/`、`source/interface/` | 仓库内使用的 CMake 接口目标 |
+| `examples/demo.cpp` | 可被命令行驱动的示例程序 |
+| `tests/` | 单元测试、跨进程验收和独立翻译单元测试 |
+| `docs/` | 架构、接入、协议与命令行说明 |
+
+CMake 工程组织参考了
+[cpp-cmake-project-template](https://github.com/GengGode/cpp-cmake-project-template)
+（`cmake/` 配置脚本、`source/` 自动子目录、vcpkg 清单、版本生成与统一编译选项）。
+
+## 环境与依赖
+
+- Windows 10 x64、Visual Studio 2022 的 C++ 工具链（MSVC 19.44）、Windows SDK 10.0.26100。
+- CMake 3.25+、vcpkg，以及支持 OpenGL 4.3 Core 的桌面驱动。
+- vcpkg 清单依赖：`meojson` 5.1.2、`libpng` 1.6.58、`zlib` 1.3.2、`glad` 0.1.36
+  （`gl-api-latest`、`extensions` 特性），默认 triplet 为 `x64-windows-static-md`。
+- 外部验收脚本需要 Python 3.10+ 与 Pillow；只构建应用与 C++ 测试时可以不需要 Python。
+
+## 构建与测试
+
+在仓库根目录准备本机专用的 `.vcpkg-root`（已忽略，不提交），内容只有一行 vcpkg 根目录；
+也可以设置环境变量 `VCPKG_ROOT`。
 
 ```powershell
 cmake --preset win-x64-debug
@@ -13,5 +39,97 @@ cmake --build --preset win-x64-debug
 ctest --preset win-x64-debug --output-on-failure
 ```
 
-Set `VCPKG_ROOT` or create `.vcpkg-root` containing the vcpkg root directory before
-configuring.
+首次配置会按 `vcpkg.json` 自动安装依赖到 `build/win-x64-debug/vcpkg_installed`。依赖清单、
+工具链和已安装状态都未变化时，配置会输出 `vcpkg dependencies unchanged, skipping install`
+并跳过安装；需要强制刷新时加 `-DGUIPROBE_REFRESH_DEPS=ON`。Release 使用
+`win-x64-release` 预设。配置阶段会读取 `.version` 并生成
+`build/<preset>/generated/guiprobe_version.h`，不会改动工作树。
+
+如果希望运行 `e2e`，请让 CMake 找到带 Pillow 的 Python 3.10+，或者在配置前把
+`GUIPROBE_PYTHON` 设置为解释器完整路径（也可以直接传 `-DPython3_EXECUTABLE=...`）。
+找不到 Python 或 Pillow 时，配置会给出警告并只跳过 `e2e` 测试。
+
+测试包括协议帧、PNG、实例登记与管道、真实 OpenGL 离屏表面、持久会话、端到端命令行
+验收，以及“两个翻译单元同时包含入口”和“关闭探针后不链接 JSON/PNG 依赖”的独立构建。
+离屏相关测试在没有可用 OpenGL 4.3 Core 时以退出码 77 表示跳过，不能视为通过。
+
+## 运行样例
+
+终端 A 从仓库根目录启动：
+
+```powershell
+.\build\win-x64-debug\bin\Debug\guiprobe_demo.exe --offscreen --ipc
+```
+
+终端 B 指定会话操作。示例中假定只有一个示例实例；存在多个实例时按 `list` 返回的
+`session_id` 和 PID 明确选择。
+
+```powershell
+$probe = '.\build\win-x64-debug\bin\Debug\guiprobe.exe'
+$items = @((& $probe list --json | ConvertFrom-Json).instances | Where-Object application -eq GuiProbeDemo)
+if ($items.Count -ne 1) { throw '请选择唯一的示例会话' }
+$sid = $items[0].session_id
+& $probe --session $sid hello --json
+& $probe --session $sid capture --json
+$press = & $probe --session $sid click 704 64 --json | ConvertFrom-Json
+if (!$press.ok -or !$press.hit) { throw '按钮未命中' }
+& $probe --session $sid capture --after-command $press.command_id --json
+& $probe --session $sid shutdown --json
+```
+
+`capture` 默认将结果写到 `artifacts/<session_id>/<snapshot_id>/frame.png` 和同目录的
+`snapshot.json`，不会覆盖已有文件。`GUIPROBE_ARTIFACT_ROOT` 可以指定产物根目录。
+`GUIPROBE_REGISTRY_DIR` 可以覆盖实例登记目录，默认是
+`%LOCALAPPDATA%\GuiProbe\sessions`，便于在受限环境中运行测试。
+
+## 接入自己的窗口
+
+1. 把整个 `include/guiprobe/` 目录复制到业务工程，保留 `.inl` 文件与相对路径。
+2. 保留原有的初始化、渲染、尺寸和输入回调；只通过运行时提供的入口注册它们。
+3. 在启动调试时、`initialize` 之前调用 `enable_probe`，并提供应用名。
+4. 需要让 AI 理解业务状态或点击结果时，再注册 `register_probe_state` 和
+   `register_click_result`；这些能力不是必需的。
+
+```cpp
+#include <guiprobe/runtime_visualizer.h>
+
+runtime_visualizer visualizer;
+visualizer.register_render([&](const runtime_visualizer::frame_target& target) {
+    glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
+    backend.resize(target.width, target.height);
+    backend.render();
+});
+visualizer.register_mouse_button([&](int button, int action, double x, double y, int mods) {
+    backend.pointer(button, action, x, y, mods);
+});
+visualizer.register_probe_state([&] {
+    return camera_state_json(); // 返回 UTF-8 JSON 对象字符串
+});
+visualizer.enable_probe({.application = "MyViewer"});
+visualizer.initialize(parent_window, {0, 0, view_width, view_height}, true);
+// 或在没有父窗口时：visualizer.initialize_offscreen(view_width, view_height);
+```
+
+业务工程需要提供 `glad::glad`、`opengl32`、`user32`、`gdi32`；开启探针时还需要
+`meojson::meojson`、`PNG::PNG`、`ZLIB::ZLIB`。不需要编译或链接 GuiProbe 自身的库。
+全工程设置 `GUIPROBE_ENABLE=0` 可以在编译期完全移除探针及 JSON、PNG、通信实现。
+详细步骤和线程约定见 [窗口接入指南](docs/header_only_visualizer.md)。
+
+## 文档
+
+- [架构与本机传输层设计](docs/architecture.md)
+- [窗口接入指南](docs/header_only_visualizer.md)
+- [本地协议](docs/protocol.md)
+- [命令行与产物](docs/cli.md)
+
+## 当前范围
+
+目前只支持 Windows x64、OpenGL 4.3 Core 和一个名为 `main` 的最终表面；一次采样只覆盖
+该表面，不包含外层宿主窗口。ImGui 自动识别、MCP、共享纹理、远程接入和其它平台的适配
+尚未实现。真实业务实例默认不开放远程关闭能力，需要显式设置
+`probe_options::allow_shutdown`。
+
+## 说明
+
+本仓库的重新实现与文档由 DeepSeek 协助完成。
+
