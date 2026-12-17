@@ -29,8 +29,9 @@ AI / 自动化脚本
   本地 `.vcpkg-root`/triplet 文件和依赖安装缓存。
 - `cmake/project_setting.cmake` 统一 C++20、输出目录、公共头文件搜索路径、编译选项与
   `auto_add_all_subdirectory()` 宏。
-- `source/` 通过 `auto_add_all_subdirectory()` 收集子目录。`interface` 提供纯头文件包含
-  路径；`runtime` 和 `client` 是仓库内使用的接口目标；`cli` 生成独立的 `guiprobe.exe`。
+- `source/` 通过 `auto_add_all_subdirectory()` 收集子目录。`interface/` 既是业务端要复制的
+  纯头文件目录（`guiprobe/`），也是仓库内接口目标（`guiprobe.interface`、`guiprobe.runtime`、
+  `guiprobe.client`）的定义位置；`cli/` 生成独立的 `guiprobe.exe`。
 - `tests/` 与 `examples/` 是可选的子目录，由 `BUILD_TESTING` 与 `BUILD_EXAMPLES` 控制。
 - 顶层 `CMakeLists.txt` 使用通用的 `cmake/auto_increment_version.cmake`：配置时比较 Git
   提交与 `.build_version`，工作区干净且提交变化时递增 `.version` 的补丁号并更新

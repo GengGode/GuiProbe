@@ -9,9 +9,8 @@ Header-Only 窗口运行时开放调试入口，调试端使用独立的 `guipro
 
 | 路径 | 内容 |
 | --- | --- |
-| `include/guiprobe/` | 业务端复制的纯头文件运行时、客户端与服务端实现 |
+| `source/interface/` | 业务端复制的纯头文件运行时、客户端与服务端实现，以及仓库内 CMake 接口目标 |
 | `source/cli/` | 独立的 `guiprobe.exe` 命令行工具 |
-| `source/runtime/`、`source/client/`、`source/interface/` | 仓库内使用的 CMake 接口目标 |
 | `examples/demo.cpp` | 可被命令行驱动的示例程序 |
 | `tests/` | 单元测试、跨进程验收和独立翻译单元测试 |
 | `docs/` | 架构、接入、协议与命令行说明 |
@@ -88,7 +87,7 @@ if (!$press.ok -or !$press.hit) { throw '按钮未命中' }
 
 ## 接入自己的窗口
 
-1. 把整个 `include/guiprobe/` 目录复制到业务工程，保留 `.inl` 文件与相对路径。
+1. 把整个 `source/interface/guiprobe/` 目录复制到业务工程，保留 `.inl` 文件与相对路径。
 2. 保留原有的初始化、渲染、尺寸和输入回调；只通过运行时提供的入口注册它们。
 3. 在启动调试时、`initialize` 之前调用 `enable_probe`，并提供应用名。
 4. 需要让 AI 理解业务状态或点击结果时，再注册 `register_probe_state` 和

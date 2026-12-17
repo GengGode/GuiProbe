@@ -57,7 +57,7 @@ UI 架构的程序，不在当前方案的直接覆盖范围内。我们接受�
 
 ### Header-Only，而不是静态库或 DLL
 
-业务端复制 `include/guiprobe/` 就能使用，不需要编译 GuiProbe 的源文件、配置安装包或
+业务端复制 `source/interface/guiprobe/` 就能使用，不需要编译 GuiProbe 的源文件、配置安装包或
 链接 GuiProbe 二进制。这个选择换来了几个现实的好处：
 
 - 业务工程使用自己的工具链和优化选项，不引入额外的 ABI 和运行库兼容问题；

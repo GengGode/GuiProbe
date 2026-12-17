@@ -2,7 +2,7 @@
 
 ## 交付形式
 
-业务端只需要复制整个 `include/guiprobe/` 目录。它不要求编译 GuiProbe 的 `.cpp`、配置
+业务端只需要复制整个 `source/interface/guiprobe/` 目录。它不要求编译 GuiProbe 的 `.cpp`、配置
 GuiProbe 的静态库或 DLL，也不要求引入 GuiProbe 的 CMake 工程。第三方依赖由业务工程自己
 通过 vcpkg 或其它方式提供；调试端仍然使用独立的 `guiprobe.exe`。
 
@@ -24,7 +24,7 @@ GuiProbe 的静态库或 DLL，也不要求引入 GuiProbe 的 CMake 工程。�
 
 ## 最小接入步骤
 
-1. 复制 `include/guiprobe/`，保留其中的 `.inl` 文件与相对目录。
+1. 复制 `source/interface/guiprobe/`，保留其中的 `.inl` 文件与相对目录。
 2. 保留原有渲染后端和输入处理，在 `register_initialize`、`register_render`、
    `register_resize`、`register_destroy` 中注册原有回调。
 3. 在初始化之前注册鼠标、光标、滚轮、键盘回调；坐标相对完整视图左上角。
@@ -117,4 +117,3 @@ struct probe_options
 
 当前示例只覆盖一个 `main` 表面。若要接入真实业务，建议先用同一个渲染回调验证
 `enable_probe` 打开前后的产物一致，再逐步加入业务状态和命中目标。
-
