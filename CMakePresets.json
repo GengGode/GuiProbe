@@ -7,6 +7,9 @@
       "generator": "Visual Studio 17 2022",
       "architecture": "x64",
       "binaryDir": "${sourceDir}/build/${presetName}",
+      "environment": {
+        "VCPKG_TARGET_TRIPLET": "x64-windows"
+      },
       "cacheVariables": {
         "CMAKE_CONFIGURATION_TYPES": "Debug"
       }
@@ -17,6 +20,9 @@
       "generator": "Visual Studio 17 2022",
       "architecture": "x64",
       "binaryDir": "${sourceDir}/build/${presetName}",
+      "environment": {
+        "VCPKG_TARGET_TRIPLET": "x64-windows-static-md"
+      },
       "cacheVariables": {
         "CMAKE_CONFIGURATION_TYPES": "Release"
       }
@@ -39,16 +45,23 @@
       "name": "win-x64-debug",
       "configurePreset": "win-x64-debug",
       "configuration": "Debug",
-      "output": {"outputOnFailure": true},
-      "execution": {"noTestsAction": "error"}
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
     },
     {
       "name": "win-x64-release",
       "configurePreset": "win-x64-release",
       "configuration": "Release",
-      "output": {"outputOnFailure": true},
-      "execution": {"noTestsAction": "error"}
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
     }
   ]
 }
-
