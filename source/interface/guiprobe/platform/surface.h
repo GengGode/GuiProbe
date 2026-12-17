@@ -403,8 +403,10 @@ public:
                           0, 0, right - left, bottom - top, GL_COLOR_BUFFER_BIT, GL_NEAREST);
         if (scissor)
             glEnable(GL_SCISSOR_TEST);
-        glDrawBuffer(static_cast<GLenum>(previous_draw_buffer));
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(previous_draw_framebuffer));
+        // 必须在恢复 draw framebuffer 之后再恢复 draw buffer：
+        // FBO 的 COLOR_ATTACHMENT0 不能作用于默认 framebuffer，先设会得到 GL_INVALID_OPERATION。
+        glDrawBuffer(static_cast<GLenum>(previous_draw_buffer));
         glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(previous_read_framebuffer));
         check_gl("present the visible view area");
         if (!SwapBuffers(device_.dc))
