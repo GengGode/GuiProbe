@@ -1,27 +1,5 @@
 #pragma once
 
-// 整个宿主工程使用同一个开关。为 0 时不编译探针及 JSON、PNG、通信实现。
-#ifndef GUIPROBE_ENABLE
-#define GUIPROBE_ENABLE 1
-#endif
-
-#pragma push_macro("WIN32_LEAN_AND_MEAN")
-#pragma push_macro("NOMINMAX")
-#pragma push_macro("min")
-#pragma push_macro("max")
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifdef min
-#undef min
-#endif
-#ifdef max
-#undef max
-#endif
-
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -35,24 +13,24 @@ struct runtime_visualizer
     // 初始化时选定，运行中不切换。
     enum class surface_mode
     {
-        window,     // 独立窗口或嵌入式子窗口
-        texture,    // 离屏共享纹理
-        offscreen   // 离屏渲染，不提供共享纹理
+        window,   // 独立窗口或嵌入式子窗口
+        texture,  // 离屏共享纹理
+        offscreen // 离屏渲染，不提供共享纹理
     };
 
     enum class cursor_shape
     {
-        arrow,          // 默认箭头
-        text_input,     // 文本输入
-        crosshair,      // 十字
-        hand,           // 手形
-        resize_all,     // 全方向移动
-        resize_ns,      // 上下缩放
-        resize_ew,      // 左右缩放
-        resize_nesw,    // 右上左下缩放
-        resize_nwse,    // 左上右下缩放
-        not_allowed,    // 禁止
-        hidden          // 隐藏
+        arrow,       // 默认箭头
+        text_input,  // 文本输入
+        crosshair,   // 十字
+        hand,        // 手形
+        resize_all,  // 全方向移动
+        resize_ns,   // 上下缩放
+        resize_ew,   // 左右缩放
+        resize_nesw, // 右上左下缩放
+        resize_nwse, // 左上右下缩放
+        not_allowed, // 禁止
+        hidden       // 隐藏
     };
 
     // 只在本实例的渲染上下文中使用，不假定默认帧缓冲为渲染目标。
@@ -152,21 +130,18 @@ struct runtime_visualizer
     // 按键、鼠标按钮、动作和修饰键取值与 GLFW 一致，不依赖 GLFW。
     // 动作：0 释放，1 按下，2 重复；鼠标：0 左键，1 右键，2 中键。
 
-    void register_mouse_button(
-        std::function<void(int button, int action, double x, double y, int mods)> func);
+    void register_mouse_button(std::function<void(int button, int action, double x, double y, int mods)> func);
     void register_cursor_pos(std::function<void(double x, double y)> func);
     void register_cursor_enter(std::function<void(bool entered)> func);
     void register_scroll(std::function<void(double dx, double dy, int mods)> func);
-    void register_key(
-        std::function<void(int key, int scancode, int action, int mods)> func);
+    void register_key(std::function<void(int key, int scancode, int action, int mods)> func);
 
     // 字符为 Unicode 码点。
     void register_char(std::function<void(unsigned int codepoint)> func);
     void register_focus(std::function<void(bool focused)> func);
 
     // 路径使用 UTF-8，指针仅在回调期间有效。
-    void register_drop(
-        std::function<void(int count, const char* const* paths, double x, double y)> func);
+    void register_drop(std::function<void(int count, const char* const* paths, double x, double y)> func);
 
     // ---- 输入投递 ----
     // 两种模式都支持任意线程异步投递，纹理模式由宿主转发。
@@ -212,8 +187,7 @@ struct runtime_visualizer
         static bool supported(std::uint64_t* address) noexcept;
 
         // 原子取得并占用最新帧，失败时不修改输出参数。
-        static bool acquire(std::uint64_t* address, unsigned int& texture,
-                            int& width, int& height);
+        static bool acquire(std::uint64_t* address, unsigned int& texture, int& width, int& height);
 
         // 每次成功取得后恰好归还一次，调用前须确认 GPU 已经用完纹理。
         static void release(std::uint64_t* address);
@@ -246,6 +220,28 @@ private:
     struct impl_t;
     std::unique_ptr<impl_t> impl;
 };
+
+// 整个宿主工程使用同一个开关。为 0 时不编译探针及 JSON、PNG、通信实现。
+#ifndef GUIPROBE_ENABLE
+    #define GUIPROBE_ENABLE 1
+#endif
+
+#pragma push_macro("WIN32_LEAN_AND_MEAN")
+#pragma push_macro("NOMINMAX")
+#pragma push_macro("min")
+#pragma push_macro("max")
+#ifndef WIN32_LEAN_AND_MEAN
+    #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+    #define NOMINMAX
+#endif
+#ifdef min
+    #undef min
+#endif
+#ifdef max
+    #undef max
+#endif
 
 #include "runtime/visualizer.inl"
 
