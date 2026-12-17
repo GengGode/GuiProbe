@@ -72,3 +72,47 @@ $sid = $items[0].session_id
 `GUIPROBE_REGISTRY_DIR` 可以覆盖它；服务端和命令行必须使用同一个值。受限环境、CI
 以及本仓库的测试都使用这个变量把登记文件放到工程构建目录。
 
+## 低完整性工作区
+
+有些沙箱或测试环境会把工作区目录标记为 Low 完整性：
+
+```text
+icacls <workspace>  ->  Mandatory Label\Low Mandatory Level:(OI)(CI)(NW)
+```
+
+该目录中新建或构建出的 exe 会继承这个标签，启动后进程 token 的完整性级别也是 Low
+（`S-1-16-4096`）。GuiProbe 服务端创建的命名管道默认是 Medium 完整性，Low 完整性的
+客户端在打开管道写入时会被 Windows 完整性检查拒绝，命令行的表现是：
+
+```json
+{"error":{"code":"io_error","message":"CreateFileW: Access is denied."},"ok":false}
+```
+
+这不是管道 DACL、管理员权限或客户端实现的问题：同一 exe 复制到未标记为 Low 的
+目录（例如 `%TEMP%`）后，进程完整性变为 Medium（`S-1-16-8192`），连接即可成功。
+`guiprobe.exe` 是无状态命令行工具，不依赖自身所在目录，因此把调试端复制到 `%TEMP%`
+再运行即可：
+
+```powershell
+$probe = Join-Path $env:TEMP 'guiprobe.exe'
+Copy-Item .\build\win-x64-debug\bin\Debug\guiprobe.exe $probe -Force
+& $probe list --json
+& $probe --session <sid> hello --json
+& $probe --session <sid> capture --json
+```
+
+产物仍写到当前目录的 `artifacts/`，也可以用 `GUIPROBE_ARTIFACT_ROOT` 指定产物根目录。
+
+### 处理路线记录
+
+该问题评估并验证过两条路线：
+
+1. **放宽服务端管道完整性**：创建命名管道时显式设置安全描述符，把管道强制标签设为
+   Low（`S:(ML;;NW;;;LW)`），使同用户的 Low 完整性客户端也能连接。该方案已实测可用，
+   但会放宽同用户低完整性进程访问调试接口的安全边界，并且需要业务端同步更新复制的
+   运行时并额外链接 `advapi32`。取舍后不采用，仓库中不保留相关改动。
+2. **当前采用**：保持命名管道默认安全设置，调试端复制到 `%TEMP%` 等 Medium 完整性
+   目录运行。
+
+管理员权限、更换 libuv 等第三方库都不能解决该问题：前者的进程仍受 Low 完整性标签
+约束，后者最终仍通过同一套 Windows 完整性检查。
