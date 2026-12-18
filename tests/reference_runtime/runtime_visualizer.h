@@ -289,9 +289,6 @@ inline void runtime_visualizer::frame_slot::release(std::uint64_t* p)
 
 struct runtime_visualizer::impl_t
 {
-    runtime_visualizer& api;
-    explicit impl_t(runtime_visualizer& owner) : api(owner) {}
-
     // =====================================================================
     // 配置
     // =====================================================================
@@ -921,7 +918,7 @@ struct runtime_visualizer::impl_t
         switch (msg)
         {
         case WM_ERASEBKGND: return 1;
-        case WM_PAINT: ValidateRect(h, nullptr); api.request_redraw(); return 0;
+        case WM_PAINT: ValidateRect(h, nullptr); request_redraw(); return 0;
         case WM_CLOSE: close_request(); return 0;
         case WM_DESTROY: native.store(nullptr); stop(); return 0;
         case WM_SIZE: report_size(); return 0;
@@ -937,22 +934,22 @@ struct runtime_visualizer::impl_t
         case WM_SETCURSOR:
             if (LOWORD(l) == HTCLIENT) { cursor(); return TRUE; }
             break;
-        case WM_SETFOCUS: api.post_focus(true); return 0;
+        case WM_SETFOCUS: post_focus(true); return 0;
         case WM_KILLFOCUS:
             surrogate = held = 0;
             if (GetCapture() == h) ReleaseCapture();
-            api.post_focus(false);
+            post_focus(false);
             return 0;
         case WM_MOUSEMOVE:
             if (!tracking)
             {
                 TRACKMOUSEEVENT t{sizeof(t), TME_LEAVE, h, 0};
                 tracking = TrackMouseEvent(&t) != FALSE;
-                api.post_cursor_enter(true);
+                post_cursor_enter(true);
             }
-            api.post_cursor_pos(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+            post_cursor_pos(GET_X_LPARAM(l), GET_Y_LPARAM(l));
             return 0;
-        case WM_MOUSELEAVE: tracking = false; api.post_cursor_enter(false); return 0;
+        case WM_MOUSELEAVE: tracking = false; post_cursor_enter(false); return 0;
         case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_RBUTTONDOWN: case WM_RBUTTONUP:
         case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_XBUTTONDOWN: case WM_XBUTTONUP:
         {
@@ -967,7 +964,7 @@ struct runtime_visualizer::impl_t
                 held |= 1u << b;
             }
             else held &= ~(1u << b);
-            api.post_mouse_button(b, down, GET_X_LPARAM(l), GET_Y_LPARAM(l), mods());
+            post_mouse_button(b, down, GET_X_LPARAM(l), GET_Y_LPARAM(l), mods());
             if (!held && GetCapture() == h) ReleaseCapture();
             return b >= 3 ? TRUE : 0;
         }
@@ -985,14 +982,14 @@ struct runtime_visualizer::impl_t
         case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL:
         {
             double step = double(GET_WHEEL_DELTA_WPARAM(w)) / WHEEL_DELTA;
-            api.post_scroll(msg == WM_MOUSEHWHEEL ? step : 0, msg == WM_MOUSEWHEEL ? step : 0, mods());
+            post_scroll(msg == WM_MOUSEHWHEEL ? step : 0, msg == WM_MOUSEWHEEL ? step : 0, mods());
             return 0;
         }
         case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP:
         {
             int scan = (l >> 16) & 511;
             int a = (msg == WM_KEYUP || msg == WM_SYSKEYUP) ? 0 : (l & (1u << 30)) ? 2 : 1;
-            api.post_key(keycode(int(w), scan), scan, a, mods());
+            post_key(keycode(int(w), scan), scan, a, mods());
             break;
         }
         case WM_CHAR:
@@ -1002,7 +999,7 @@ struct runtime_visualizer::impl_t
             if (c >= 0xdc00 && c <= 0xdfff && surrogate)
                 c = 0x10000 + ((surrogate - 0xd800) << 10) + c - 0xdc00;
             surrogate = 0;
-            api.post_char(c);
+            post_char(c);
             return 0;
         }
         case WM_DROPFILES: dropped(reinterpret_cast<HDROP>(w)); return 0;
@@ -1350,13 +1347,13 @@ struct runtime_visualizer::impl_t
         for (int i = 0; i < n;)
         {
             unsigned c = static_cast<unsigned char>(text[i++]);
-            if (!ic || c < 128) { api.post_char(c); continue; }
+            if (!ic || c < 128) { post_char(c); continue; }
             if (c < 0xc2 || c > 0xf4) continue;
             int extra = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
             if (i + extra > n) break;
             c &= 0x7f >> (extra + 1);
             while (extra--) c = (c << 6) | (text[i++] & 63);
-            api.post_char(c);
+            post_char(c);
         }
     }
 
@@ -1452,7 +1449,7 @@ struct runtime_visualizer::impl_t
         case ClientMessage: client_message(e.xclient); break;
         case SelectionNotify: selection(e.xselection); break;
         case DestroyNotify: native.store(nullptr); win = 0; stop(); break;
-        case Expose: api.request_redraw(); break;
+        case Expose: request_redraw(); break;
         case ConfigureNotify:
             client_w = e.xconfigure.width;
             client_h = e.xconfigure.height;
@@ -1469,10 +1466,10 @@ struct runtime_visualizer::impl_t
                 else XUnsetICFocus(ic);
             }
             if (e.type == FocusOut) pressed.fill(false);
-            api.post_focus(e.type == FocusIn);
+            post_focus(e.type == FocusIn);
             break;
-        case EnterNotify: case LeaveNotify: api.post_cursor_enter(e.type == EnterNotify); break;
-        case MotionNotify: api.post_cursor_pos(e.xmotion.x, e.xmotion.y); break;
+        case EnterNotify: case LeaveNotify: post_cursor_enter(e.type == EnterNotify); break;
+        case MotionNotify: post_cursor_pos(e.xmotion.x, e.xmotion.y); break;
         case ButtonPress: case ButtonRelease:
         {
             auto& m = e.xbutton;
@@ -1480,11 +1477,11 @@ struct runtime_visualizer::impl_t
             bool down = e.type == ButtonPress;
             if (b >= 4 && b <= 7)
             {
-                if (down) api.post_scroll((b == 7) - (b == 6), (b == 4) - (b == 5), flags);
+                if (down) post_scroll((b == 7) - (b == 6), (b == 4) - (b == 5), flags);
                 break;
             }
             if (down) focus_window();
-            api.post_mouse_button(b == 1 ? 0 : b == 2 ? 2 : b == 3 ? 1 : b - 5,
+            post_mouse_button(b == 1 ? 0 : b == 2 ? 2 : b == 3 ? 1 : b - 5,
                                   down, m.x, m.y, flags);
             break;
         }
@@ -1495,7 +1492,7 @@ struct runtime_visualizer::impl_t
             unsigned scan = k.keycode & 255;
             int action = !down ? 0 : pressed[scan] ? 2 : 1;
             pressed[scan] = down;
-            api.post_key(keycode(XLookupKeysym(&k, 0)), int(scan), action, mods(k.state));
+            post_key(keycode(XLookupKeysym(&k, 0)), int(scan), action, mods(k.state));
             if (down) characters(k);
             break;
         }
@@ -1535,6 +1532,111 @@ struct runtime_visualizer::impl_t
     }
 #endif
 
+    void request_redraw()
+    {
+        if (!live)
+            return;
+        wake();
+    }
+
+    void post_mouse_button(int b, int action, double x, double y, int mods)
+    {
+        event_queue.push([this, b, action, x, y, mods]() {
+            mouse_x = x;
+            mouse_y = y;
+            if (action)
+                buttons[b] = true;
+            else if (!buttons.erase(b))
+                return;
+            if (cb.button)
+                cb.button(b, action, x, y, mods);
+            wake();
+        });
+        wake_event();
+    }
+
+    void post_cursor_pos(double x, double y)
+    {
+        event_queue.push([this, x, y]() {
+            mouse_x = x;
+            mouse_y = y;
+            if (cb.motion)
+                cb.motion(x, y);
+            wake();
+        });
+        wake_event();
+    }
+
+    void post_cursor_enter(bool entered)
+    {
+        event_queue.push([this, entered]() {
+            if (cb.enter)
+                cb.enter(entered);
+            wake();
+        });
+        wake_event();
+    }
+
+    void post_scroll(double dx, double dy, int mods)
+    {
+        event_queue.push([this, dx, dy, mods]() {
+            if (cb.scroll)
+                cb.scroll(dx, dy, mods);
+            wake();
+        });
+        wake_event();
+    }
+
+    void post_key(int key, int scan, int action, int mods)
+    {
+        event_queue.push([this, key, scan, action, mods]() {
+            if (action)
+                keys[key] = scan;
+            else if (!keys.erase(key))
+                return;
+            if (cb.key)
+                cb.key(key, scan, action, mods);
+            wake();
+        });
+        wake_event();
+    }
+
+    void post_char(unsigned int codepoint)
+    {
+        if (codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff))
+            return;
+        event_queue.push([this, codepoint]() {
+            if (cb.text)
+                cb.text(codepoint);
+            wake();
+        });
+        wake_event();
+    }
+
+    void post_focus(bool focused)
+    {
+        event_queue.push([this, focused]() {
+            if (!focused)
+                cancel_input(true);
+            if (cb.focus)
+                cb.focus(focused);
+            wake();
+        });
+        wake_event();
+    }
+
+    void post_drop(int count, const char* const* paths, double x, double y)
+    {
+        if (!paths || count <= 0)
+            return;
+        std::vector<std::string> owned;
+        owned.reserve(count);
+        for (int i = 0; i < count; ++i)
+            if (paths[i])
+                owned.emplace_back(paths[i]);
+        if (!owned.empty())
+            files(std::move(owned), x, y);
+    }
 
     static void load_gl()
     {
@@ -1724,7 +1826,7 @@ struct runtime_visualizer::impl_t
 };
 
 
-inline runtime_visualizer::runtime_visualizer() : impl(std::make_unique<impl_t>(*this)) {}
+inline runtime_visualizer::runtime_visualizer() : impl(std::make_unique<impl_t>()) {}
 inline runtime_visualizer::~runtime_visualizer() { destroy(); }
 
 inline bool runtime_visualizer::initialize(surface_mode mode, bool sync_wait)
@@ -1838,8 +1940,7 @@ inline void runtime_visualizer::set_continuous_render(bool auto_render)
 }
 inline void runtime_visualizer::request_redraw()
 {
-    if (!impl->live) return;
-    impl->wake();
+    impl->request_redraw();
 }
 inline void runtime_visualizer::enqueue_event(std::function<void()> f)
 {
@@ -1888,89 +1989,33 @@ inline void runtime_visualizer::register_drop(
 
 inline void runtime_visualizer::post_mouse_button(int b, int action, double x, double y, int mods)
 {
-    impl->event_queue.push([this, b, action, x, y, mods]() {
-        impl->mouse_x = x;
-        impl->mouse_y = y;
-        if (action)
-            impl->buttons[b] = true;
-        else if (!impl->buttons.erase(b))
-            return;
-        if (impl->cb.button)
-            impl->cb.button(b, action, x, y, mods);
-        impl->wake();
-    });
-    impl->wake_event();
+    impl->post_mouse_button(b, action, x, y, mods);
 }
 inline void runtime_visualizer::post_cursor_pos(double x, double y)
 {
-    impl->event_queue.push([this, x, y]() {
-        impl->mouse_x = x;
-        impl->mouse_y = y;
-        if (impl->cb.motion)
-            impl->cb.motion(x, y);
-        impl->wake();
-    });
-    impl->wake_event();
+    impl->post_cursor_pos(x, y);
 }
 inline void runtime_visualizer::post_cursor_enter(bool entered)
 {
-    impl->event_queue.push([this, entered]() {
-        if (impl->cb.enter)
-            impl->cb.enter(entered);
-        impl->wake();
-    });
-    impl->wake_event();
+    impl->post_cursor_enter(entered);
 }
 inline void runtime_visualizer::post_scroll(double dx, double dy, int mods)
 {
-    impl->event_queue.push([this, dx, dy, mods]() {
-        if (impl->cb.scroll)
-            impl->cb.scroll(dx, dy, mods);
-        impl->wake();
-    });
-    impl->wake_event();
+    impl->post_scroll(dx, dy, mods);
 }
 inline void runtime_visualizer::post_key(int key, int scan, int action, int mods)
 {
-    impl->event_queue.push([this, key, scan, action, mods]() {
-        if (action)
-            impl->keys[key] = scan;
-        else if (!impl->keys.erase(key))
-            return;
-        if (impl->cb.key)
-            impl->cb.key(key, scan, action, mods);
-        impl->wake();
-    });
-    impl->wake_event();
+    impl->post_key(key, scan, action, mods);
 }
 inline void runtime_visualizer::post_char(unsigned int codepoint)
 {
-    if (codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff))
-        return;
-    impl->event_queue.push([this, codepoint]() {
-        if (impl->cb.text)
-            impl->cb.text(codepoint);
-        impl->wake();
-    });
-    impl->wake_event();
+    impl->post_char(codepoint);
 }
 inline void runtime_visualizer::post_focus(bool focused)
 {
-    impl->event_queue.push([this, focused]() {
-        if (!focused)
-            impl->cancel_input(true);
-        if (impl->cb.focus)
-            impl->cb.focus(focused);
-        impl->wake();
-    });
-    impl->wake_event();
+    impl->post_focus(focused);
 }
 inline void runtime_visualizer::post_drop(int count, const char* const* paths, double x, double y)
 {
-    if (!paths || count <= 0) return;
-    std::vector<std::string> owned;
-    owned.reserve(count);
-    for (int i = 0; i < count; ++i)
-        if (paths[i]) owned.emplace_back(paths[i]);
-    if (!owned.empty()) impl->files(std::move(owned), x, y);
+    impl->post_drop(count, paths, x, y);
 }
