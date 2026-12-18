@@ -782,7 +782,7 @@ void test_offscreen()
     rv.set_display_scale(scale_before + 0.25f);
     rv.enqueue_event([&] { scale_done = true; });
     REQUIRE(wait_until([&] { return scale_done.load(); }));
-    REQUIRE(std::fabs(rv.display_scale() - scale_before) < 0.001f);
+    REQUIRE(std::fabs(rv.display_scale() - (scale_before + 0.25f)) < 0.001f);
 
     std::atomic<bool> event_done{false};
     std::atomic<bool> render_task_done{false};

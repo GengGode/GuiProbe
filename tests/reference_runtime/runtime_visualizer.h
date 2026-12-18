@@ -78,10 +78,10 @@ struct runtime_visualizer
     // 仅窗口模式，请求键盘焦点
     void set_focus();
 
-    // 窗口模式更新系统光标，纹理模式通知宿主
+    // 所有模式都会通知宿主；窗口模式同时更新系统光标
     void set_cursor_shape(cursor_shape shape);
 
-    // 仅纹理模式生效；窗口/离屏模式自动获取系统缩放比例
+    // 所有模式可设置；窗口/离屏的系统缩放变化会覆盖手动值
     void set_display_scale(float scale);
 
     // 开启后每帧完成后自动继续渲染
@@ -121,7 +121,7 @@ struct runtime_visualizer
     // 仅独立窗口：在事件线程执行，返回真允许关闭，返回假取消，默认允许
     void register_close(std::function<bool()> func);
 
-    // 在事件线程执行，通知纹理模式宿主更新光标
+    // 在事件线程执行，通知宿主更新光标
     void register_cursor_shape(std::function<void(cursor_shape shape)> func);
 
     // ---- 输入回调 ----
@@ -422,6 +422,17 @@ struct runtime_visualizer::impl_t
         stop();
     }
 
+    void apply_window(change what)
+    {
+        if (mode == surface_mode::window)
+        {
+            apply_native(what);
+            return;
+        }
+        if (what == change::rect || what == change::visible)
+            update_size(cfg.w, cfg.h, cfg.shown());
+    }
+
     void cancel_input(bool keyboard)
     {
         for (auto [button, down] : buttons)
@@ -579,7 +590,7 @@ struct runtime_visualizer::impl_t
 
     void frame()
     {
-        if (!visible || !cb.draw || (mode == surface_mode::window && !native.load()))
+        if (!visible || !cb.draw)
             return;
         if (width > max_extent || height > max_extent)
         {
@@ -613,8 +624,6 @@ struct runtime_visualizer::impl_t
             publish(out);
         else if (mode == surface_mode::window)
         {
-            if (!native.load())
-                return;
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
             glReadBuffer(GL_COLOR_ATTACHMENT0);
             glDrawBuffer(GL_BACK);
@@ -805,6 +814,8 @@ struct runtime_visualizer::impl_t
     }
     void focus_window()
     {
+        if (mode != surface_mode::window)
+            return;
         if (native.load())
             SetFocus(hwnd);
     }
@@ -818,7 +829,7 @@ struct runtime_visualizer::impl_t
         update_size(r.right, r.bottom, cfg.shown() && !IsIconic(hwnd));
     }
 
-    void apply_window(change what)
+    void apply_native(change what)
     {
         if (!native.load())
             return;
@@ -953,8 +964,8 @@ struct runtime_visualizer::impl_t
                 return 0;
             case WM_CLOSE: close_request(); return 0;
             case WM_DESTROY:
-                native.store(nullptr);
                 stop();
+                native.store(nullptr);
                 return 0;
             case WM_SIZE: report_size(); return 0;
             case WM_DPICHANGED:
@@ -1314,6 +1325,8 @@ struct runtime_visualizer::impl_t
 
     void focus_window()
     {
+        if (mode != surface_mode::window)
+            return;
         if (win && mapped)
         {
             XSetInputFocus(x, win, RevertToParent, CurrentTime);
@@ -1321,7 +1334,7 @@ struct runtime_visualizer::impl_t
         }
     }
     void report_size() { update_size(client_w, client_h, mapped && cfg.shown()); }
-    void apply_window(change what)
+    void apply_native(change what)
     {
         if (!win)
             return;
@@ -1529,9 +1542,9 @@ struct runtime_visualizer::impl_t
             case ClientMessage: client_message(e.xclient); break;
             case SelectionNotify: selection(e.xselection); break;
             case DestroyNotify:
+                stop();
                 native.store(nullptr);
                 win = 0;
-                stop();
                 break;
             case Expose: request_redraw(); break;
             case ConfigureNotify:
@@ -1743,7 +1756,7 @@ struct runtime_visualizer::impl_t
 
     bool can_render() const noexcept
     {
-        if (!visible || !cb.draw || (mode == surface_mode::window && native.load(std::memory_order_acquire) == nullptr))
+        if (!visible || !cb.draw)
             return false;
         return width > 0 && height > 0 && width <= max_extent && height <= max_extent;
     }
@@ -1995,8 +2008,6 @@ inline std::uint64_t* runtime_visualizer::frame_slot_address() const
 inline void runtime_visualizer::set_parent_window(void* parent)
 {
     impl->event_queue.push([this, parent]() {
-        if (impl->mode != surface_mode::window)
-            return;
         impl->cfg.parent = parent;
         impl->apply_window(impl_t::change::parent);
     });
@@ -2009,10 +2020,7 @@ inline void runtime_visualizer::set_rect(int x, int y, int width, int height)
         impl->cfg.y = y;
         impl->cfg.w = width;
         impl->cfg.h = height;
-        if (impl->mode == surface_mode::window)
-            impl->apply_window(impl_t::change::rect);
-        else
-            impl->update_size(width, height, impl->cfg.shown());
+        impl->apply_window(impl_t::change::rect);
     });
     impl->wake_event();
 }
@@ -2020,10 +2028,7 @@ inline void runtime_visualizer::set_visible(bool visible)
 {
     impl->event_queue.push([this, visible]() {
         impl->cfg.visible = visible;
-        if (impl->mode == surface_mode::window)
-            impl->apply_window(impl_t::change::visible);
-        else
-            impl->update_size(impl->cfg.w, impl->cfg.h, impl->cfg.shown());
+        impl->apply_window(impl_t::change::visible);
     });
     impl->wake_event();
 }
@@ -2031,8 +2036,6 @@ inline void runtime_visualizer::set_title(const char* title)
 {
     std::string value = title ? title : "";
     impl->event_queue.push([this, value = std::move(value)]() {
-        if (impl->mode != surface_mode::window)
-            return;
         impl->cfg.title = value;
         impl->apply_window(impl_t::change::title);
     });
@@ -2041,8 +2044,7 @@ inline void runtime_visualizer::set_title(const char* title)
 inline void runtime_visualizer::set_focus()
 {
     impl->event_queue.push([this]() {
-        if (impl->mode == surface_mode::window)
-            impl->focus_window();
+        impl->focus_window();
     });
     impl->wake_event();
 }
@@ -2051,12 +2053,9 @@ inline void runtime_visualizer::set_cursor_shape(cursor_shape shape)
     if (static_cast<unsigned>(shape) > static_cast<unsigned>(cursor_shape::hidden))
         return;
     impl->event_queue.push([this, shape]() {
-        if (impl->mode == surface_mode::offscreen)
-            return;
         impl->cfg.cursor = shape;
-        if (impl->mode == surface_mode::window)
-            impl->apply_window(impl_t::change::cursor);
-        else if (impl->cb.shape)
+        impl->apply_window(impl_t::change::cursor);
+        if (impl->cb.shape)
             impl->cb.shape(shape);
     });
     impl->wake_event();
@@ -2066,8 +2065,6 @@ inline void runtime_visualizer::set_display_scale(float scale)
     if (!std::isfinite(scale) || scale <= 0)
         return;
     impl->event_queue.push([this, scale]() {
-        if (impl->mode != surface_mode::texture)
-            return;
         impl->cfg.scale = scale;
         impl->dpi.store(scale, std::memory_order_release);
     });
