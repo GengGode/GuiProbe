@@ -82,7 +82,7 @@ struct runtime_visualizer
     // 窗口模式更新系统光标，纹理模式通知宿主
     void set_cursor_shape(cursor_shape shape);
 
-    // 纹理/离屏模式生效；窗口模式自动获取系统缩放比例
+    // 仅纹理模式生效；窗口/离屏模式自动获取系统缩放比例
     void set_display_scale(float scale);
 
     // 开启后每帧完成后自动继续渲染
@@ -750,7 +750,11 @@ struct runtime_visualizer::impl_t
         }
         wglDeleteContext(temp);
         require(context != nullptr, "创建 OpenGL 4.3 核心上下文失败");
-        if (hidden) return;
+        if (hidden)
+        {
+            dpi.store(float(GetDpiForWindow(hwnd)) / 96.0f, std::memory_order_release);
+            return;
+        }
         native.store(hwnd);
         DragAcceptFiles(hwnd, TRUE);
         apply_window(change::title);
@@ -1159,6 +1163,11 @@ struct runtime_visualizer::impl_t
         XFree(vi);
         require(win != 0, "创建 X11 窗口失败");
         drawable = win;
+        if (auto value = XGetDefault(x, "Xft", "dpi"))
+        {
+            double scale = std::strtod(value, nullptr) / 96.0;
+            if (scale > 0 && std::isfinite(scale)) dpi.store(float(scale));
+        }
         if (hidden)
         {
             XSync(x, False);
@@ -1179,11 +1188,6 @@ struct runtime_visualizer::impl_t
         if (im)
             ic = XCreateIC(im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
                            XNClientWindow, win, XNFocusWindow, win, nullptr);
-        if (auto value = XGetDefault(x, "Xft", "dpi"))
-        {
-            double scale = std::strtod(value, nullptr) / 96.0;
-            if (scale > 0 && std::isfinite(scale)) dpi.store(float(scale));
-        }
         native.store(reinterpret_cast<void*>(std::uintptr_t(win)));
         apply_window(change::title);
         apply_window(change::cursor);
@@ -1622,7 +1626,8 @@ struct runtime_visualizer::impl_t
             create_surface();
             if (mode != surface_mode::window)
             {
-                dpi.store(cfg.scale, std::memory_order_release);
+                if (mode == surface_mode::texture)
+                    dpi.store(cfg.scale, std::memory_order_release);
                 update_size(cfg.w, cfg.h, cfg.shown());
                 if (mode == surface_mode::texture && cb.shape)
                     cb.shape(cfg.cursor);
@@ -1818,7 +1823,7 @@ inline void runtime_visualizer::set_display_scale(float scale)
     if (!std::isfinite(scale) || scale <= 0)
         return;
     impl->event_queue.push([this, scale]() {
-        if (impl->mode == surface_mode::window)
+        if (impl->mode != surface_mode::texture)
             return;
         impl->cfg.scale = scale;
         impl->dpi.store(scale, std::memory_order_release);

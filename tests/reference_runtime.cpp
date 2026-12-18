@@ -777,8 +777,12 @@ void test_offscreen()
     }));
     check_color(current_color.load());
 
-    rv.set_display_scale(1.25f);
-    REQUIRE(wait_until([&] { return std::fabs(rv.display_scale() - 1.25f) < 0.001f; }));
+    const float scale_before = rv.display_scale();
+    std::atomic<bool> scale_done{false};
+    rv.set_display_scale(scale_before + 0.25f);
+    rv.enqueue_event([&] { scale_done = true; });
+    REQUIRE(wait_until([&] { return scale_done.load(); }));
+    REQUIRE(std::fabs(rv.display_scale() - scale_before) < 0.001f);
 
     std::atomic<bool> event_done{false};
     std::atomic<bool> render_task_done{false};
