@@ -82,7 +82,7 @@ struct runtime_visualizer
     // 窗口模式更新系统光标，纹理模式通知宿主
     void set_cursor_shape(cursor_shape shape);
 
-    // 仅纹理模式；窗口模式自动获取系统缩放比例
+    // 纹理/离屏模式生效；窗口模式自动获取系统缩放比例
     void set_display_scale(float scale);
 
     // 开启后每帧完成后自动继续渲染
@@ -101,7 +101,8 @@ struct runtime_visualizer
     void enqueue_render(std::function<void()> func);
 
     // ---- 生命周期与渲染回调 ----
-    // 所有回调在初始化前注册，在渲染线程执行
+    // 所有回调在初始化前注册
+    // initialize/render/destroy/resize/frame_ready 在渲染线程执行
 
     // 上下文及内部资源就绪后调用
     void register_initialize(std::function<void()> func);
@@ -118,13 +119,14 @@ struct runtime_visualizer
     // 渲染尺寸已由内部更新，回调仅作通知
     void register_resize(std::function<void(int width, int height)> func);
 
-    // 仅独立窗口：返回真允许关闭，返回假取消，默认允许
+    // 仅独立窗口：在事件线程执行，返回真允许关闭，返回假取消，默认允许
     void register_close(std::function<bool()> func);
 
-    // 通知纹理模式宿主更新光标
+    // 在事件线程执行，通知纹理模式宿主更新光标
     void register_cursor_shape(std::function<void(cursor_shape shape)> func);
 
     // ---- 输入回调 ----
+    // 在事件线程执行
     // 坐标原点在渲染区域左上角，单位为物理像素
     // 按键、鼠标按钮、动作和修饰键取值与 GLFW 一致，不依赖 GLFW
     // 动作：0 释放，1 按下，2 重复；鼠标：0 左键，1 右键，2 中键
@@ -249,10 +251,10 @@ private:
 
 inline bool runtime_visualizer::frame_slot::supported(std::uint64_t* p) noexcept
 {
-    using ref = std::atomic_ref<std::uint64_t>;
-    if (!p || reinterpret_cast<std::uintptr_t>(p) % ref::required_alignment)
+    if (!p || reinterpret_cast<std::uintptr_t>(p) % std::atomic_ref<std::uint64_t>::required_alignment)
         return false;
-    return ref::is_always_lock_free || ref(*p).is_lock_free();
+    return std::atomic_ref<std::uint64_t>::is_always_lock_free
+        || std::atomic_ref<std::uint64_t>(*p).is_lock_free();
 }
 
 inline bool runtime_visualizer::frame_slot::acquire(
@@ -287,15 +289,49 @@ inline void runtime_visualizer::frame_slot::release(std::uint64_t* p)
 
 struct runtime_visualizer::impl_t
 {
-    using task = std::function<void()>;
-    using word_ref = std::atomic_ref<std::uint64_t>;
-    using fs = frame_slot;
     runtime_visualizer& api;
     explicit impl_t(runtime_visualizer& owner) : api(owner) {}
 
+    // =====================================================================
+    // 配置
+    // =====================================================================
+    struct config
+    {
+        void* parent = nullptr;
+        int x = 0, y = 0, w = 800, h = 600;
+        bool visible = true;
+        std::string title = "OpenGL";
+        cursor_shape cursor = cursor_shape::arrow;
+        float scale = 1.0f;
+        bool shown() const { return visible && w > 0 && h > 0; }
+    } cfg;
+    surface_mode mode = surface_mode::window;
+    enum class change { parent, rect, visible, title, cursor };
+
+    // =====================================================================
+    // 线程与生命周期
+    // =====================================================================
+    std::mutex setup;
+    bool started = false;
+    std::atomic<bool> live{false};
+    std::atomic<bool> render_done{false};
+    std::thread worker;
+    std::latch initialized{1};
+    std::atomic_flag signaled = ATOMIC_FLAG_INIT;
+    bool init_ok = false;
+
+    // =====================================================================
+    // 队列
+    // =====================================================================
+    tbb::concurrent_queue<std::function<void()>> event_queue;
+    tbb::concurrent_queue<std::function<void()>> render_queue;
+
+    // =====================================================================
+    // 回调
+    // =====================================================================
     struct callbacks
     {
-        task init, fini, ready;
+        std::function<void()> init, fini, ready;
         std::function<void(const frame_target&)> draw;
         std::function<void(int, int)> resize;
         std::function<bool()> close;
@@ -309,39 +345,31 @@ struct runtime_visualizer::impl_t
         std::function<void(int, const char* const*, double, double)> drop;
     } cb;
 
-    struct config
-    {
-        void* parent = nullptr;
-        int x = 0, y = 0, w = 800, h = 600;
-        bool visible = true;
-        std::string title = "OpenGL";
-        cursor_shape cursor = cursor_shape::arrow;
-        float scale = 1.0f;
-        bool shown() const { return visible && w > 0 && h > 0; }
-    } cfg;
-    enum class change { parent, rect, visible, title, cursor, scale };
-    std::mutex setup;
-    bool started = false;
-    std::atomic<bool> live{false}, texture{false}, offscreen{false}, render_done{false};
+    // =====================================================================
+    // 跨线程状态
+    // =====================================================================
+    std::atomic<bool> pending{false};
     std::atomic<bool> continuous{false};
     std::atomic<void*> native{nullptr};
     std::atomic<float> dpi{1.0f};
-    std::thread worker;
-    std::latch initialized{1};
-    std::atomic_flag signaled = ATOMIC_FLAG_INIT;
-    bool init_ok = false;
-    tbb::concurrent_queue<task> events, tasks;
-    std::atomic<bool> pending{false};
-    alignas(word_ref::required_alignment) std::uint64_t published_slot = 0;
+    std::atomic<int> pending_width{0};
+    std::atomic<int> pending_height{0};
+    std::atomic<bool> frame_visible{false};
+    alignas(std::atomic_ref<std::uint64_t>::required_alignment) std::uint64_t published_slot = 0;
 
-    // 下列输入、尺寸和绘制状态只在渲染线程访问
-    int width = 0, height = 0;
-    bool visible = false;
-    frame_target target{};
+    // =====================================================================
+    // 事件线程状态
+    // =====================================================================
     double mouse_x = 0, mouse_y = 0;
     std::unordered_map<int, int> keys;
     std::unordered_map<int, bool> buttons;
-    std::atomic<bool> closing{false};
+    bool closing = false;
+
+    // =====================================================================
+    // 渲染线程状态
+    // =====================================================================
+    int width = 0, height = 0;
+    frame_target target{};
 
     static void require(bool ok, const char* message)
     {
@@ -371,38 +399,20 @@ struct runtime_visualizer::impl_t
         wake_event();
     }
 
-    void push(task f)
+    // 事件线程写入，渲染线程读取
+    void update_size(int w, int h, bool show)
     {
-        if (!f || !live)
-            return;
-        tasks.push(std::move(f));
+        pending_width.store(w, std::memory_order_release);
+        pending_height.store(h, std::memory_order_release);
+        frame_visible.store(show && w > 0 && h > 0, std::memory_order_release);
         wake();
     }
 
-    void event(task f)
+    // 渲染线程应用尺寸变化，并在渲染线程调用 resize 回调
+    void apply_pending_size()
     {
-        if (!f || !live)
-            return;
-        events.push(std::move(f));
-        wake_event();
-    }
-
-    // 限制单批任务数量，避免持续涌入的输入饿死绘制或消息泵
-    void drain(tbb::concurrent_queue<task>& q, bool render_side)
-    {
-        task f;
-        for (int i = 0; i < 256 && live && q.try_pop(f); ++i)
-            f();
-        if (!q.empty())
-        {
-            if (render_side) wake();
-            else wake_event();
-        }
-    }
-
-    void size(int w, int h, bool show)
-    {
-        visible = show && w > 0 && h > 0;
+        const int w = pending_width.load(std::memory_order_acquire);
+        const int h = pending_height.load(std::memory_order_acquire);
         if (width == w && height == h)
             return;
         width = w;
@@ -410,51 +420,17 @@ struct runtime_visualizer::impl_t
         if (cb.resize) cb.resize(w, h);
     }
 
-    void window_size(int w, int h, bool show)
-    {
-        push([this, w, h, show] { size(w, h, show); });
-    }
-
-    template<class F>
-    void configure(change what, F apply)
-    {
-        std::lock_guard lock(setup);
-        if (!started)
-        {
-            apply(cfg);
-            return;
-        }
-        if (texture || offscreen)
-        {
-            if (what == change::parent || what == change::title)
-                return;
-            if (offscreen.load() && what == change::cursor)
-                return;
-            push([this, what, apply = std::move(apply)] {
-                apply(cfg);
-                if (what == change::scale) dpi.store(cfg.scale);
-                if (what == change::cursor && cb.shape) cb.shape(cfg.cursor);
-                if (what == change::rect || what == change::visible)
-                    size(cfg.w, cfg.h, cfg.shown());
-            });
-        }
-        else if (what != change::scale)
-        {
-            event([this, what, apply = std::move(apply)] {
-                apply(cfg);
-                apply_window(what);
-            });
-        }
-    }
-
     void close_request()
     {
-        if (cfg.parent || closing.exchange(true))
+        if (cfg.parent || closing)
             return;
-        push([this] {
-            if (!cb.close || cb.close()) stop();
-            else closing.store(false);
-        });
+        closing = true;
+        if (cb.close && !cb.close())
+        {
+            closing = false;
+            return;
+        }
+        stop();
     }
 
     void cancel_input(bool keyboard)
@@ -470,12 +446,16 @@ struct runtime_visualizer::impl_t
 
     void files(std::vector<std::string> paths, double x, double y)
     {
-        push([this, paths = std::move(paths), x, y] {
-            if (!cb.drop) return;
-            std::vector<const char*> pointers;
-            for (const auto& path : paths) pointers.push_back(path.c_str());
-            cb.drop(static_cast<int>(pointers.size()), pointers.data(), x, y);
+        event_queue.push([this, paths = std::move(paths), x, y] {
+            if (cb.drop)
+            {
+                std::vector<const char*> pointers;
+                for (const auto& path : paths) pointers.push_back(path.c_str());
+                cb.drop(static_cast<int>(pointers.size()), pointers.data(), x, y);
+            }
+            wake();
         });
+        wake_event();
     }
 
 
@@ -525,8 +505,8 @@ struct runtime_visualizer::impl_t
 
     image& writable()
     {
-        if (retained && (word_ref(published_slot).load(std::memory_order_acquire)
-                         & fs::state_mask) != fs::previous)
+        if (retained && (std::atomic_ref<std::uint64_t>(published_slot).load(std::memory_order_acquire)
+                         & frame_slot::state_mask) != frame_slot::previous)
             retained = nullptr;
 
         auto it = std::find_if(pool.begin(), pool.end(), [this](const auto& p) {
@@ -565,18 +545,18 @@ struct runtime_visualizer::impl_t
     {
         finish_writes();
         const auto payload = std::uint64_t(next.color)
-                           | (std::uint64_t(next.w) << fs::width_shift)
-                           | (std::uint64_t(next.h) << fs::height_shift);
-        word_ref word(published_slot);
+                           | (std::uint64_t(next.w) << frame_slot::width_shift)
+                           | (std::uint64_t(next.h) << frame_slot::height_shift);
+        std::atomic_ref<std::uint64_t> word(published_slot);
         auto old = word.load(std::memory_order_acquire);
         for (;;)
         {
-            const auto state = old & fs::state_mask;
-            require(state != fs::state_mask, "帧槽状态非法");
-            image* keep = state == fs::current ? published
-                        : state == fs::previous ? retained : nullptr;
-            require(state == fs::idle || keep, "帧槽与纹理资源不一致");
-            const auto desired = payload | (keep ? fs::previous : fs::idle);
+            const auto state = old & frame_slot::state_mask;
+            require(state != frame_slot::state_mask, "帧槽状态非法");
+            image* keep = state == frame_slot::current ? published
+                        : state == frame_slot::previous ? retained : nullptr;
+            require(state == frame_slot::idle || keep, "帧槽与纹理资源不一致");
+            const auto desired = payload | (keep ? frame_slot::previous : frame_slot::idle);
             if (word.compare_exchange_weak(old, desired, std::memory_order_acq_rel,
                                            std::memory_order_acquire))
             {
@@ -590,13 +570,13 @@ struct runtime_visualizer::impl_t
 
     void retire()
     {
-        if (texture)
+        if (mode == surface_mode::texture)
         {
-            word_ref word(published_slot);
+            std::atomic_ref<std::uint64_t> word(published_slot);
             auto old = word.load(std::memory_order_acquire);
             while (old)
             {
-                if ((old & fs::state_mask) != fs::idle)
+                if ((old & frame_slot::state_mask) != frame_slot::idle)
                 {
                     // 异常退出时仍不能删除宿主在用的纹理，宿主必须独立完成归还
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -615,7 +595,8 @@ struct runtime_visualizer::impl_t
 
     void frame()
     {
-        if (!visible || !cb.draw || (!texture && !offscreen && !native.load()))
+        if (!frame_visible.load(std::memory_order_acquire) || !cb.draw
+            || (mode == surface_mode::window && !native.load()))
             return;
         if (width > max_extent || height > max_extent)
         {
@@ -628,7 +609,7 @@ struct runtime_visualizer::impl_t
         if (FAILED(DwmFlush()))
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
 #else
-        if (texture || offscreen || !swap_sync)
+        if (mode != surface_mode::window || !swap_sync)
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
 #endif
         image& out = writable();
@@ -644,9 +625,9 @@ struct runtime_visualizer::impl_t
         if (!live) return;
         glBindFramebuffer(GL_FRAMEBUFFER, out.fbo);
         glDisable(GL_SCISSOR_TEST);
-        if (texture)
+        if (mode == surface_mode::texture)
             publish(out);
-        else if (!offscreen)
+        else if (mode == surface_mode::window)
         {
             if (!native.load()) return;
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
@@ -722,8 +703,8 @@ struct runtime_visualizer::impl_t
 
     void create_surface()
     {
-        const bool shared = texture.load();
-        const bool hidden = offscreen.load();
+        const bool shared = mode == surface_mode::texture;
+        const bool hidden = mode == surface_mode::offscreen;
         const bool off = shared || hidden;
         auto parent = hidden ? nullptr : static_cast<HWND>(cfg.parent);
         require(off || !parent || IsWindow(parent), "父窗口无效");
@@ -790,7 +771,7 @@ struct runtime_visualizer::impl_t
     {
         require(wglMakeCurrent(dc, context) != FALSE, "绑定 WGL 上下文失败");
         using interval_fn = BOOL(WINAPI*)(int);
-        if (!texture && !offscreen)
+        if (mode == surface_mode::window)
             if (auto interval = reinterpret_cast<interval_fn>(proc("wglSwapIntervalEXT")))
                 interval(0);
     }
@@ -806,7 +787,7 @@ struct runtime_visualizer::impl_t
         {
             if (dc) ReleaseDC(hwnd, dc);
             ShowWindow(hwnd, SW_HIDE);
-            if (!texture && GetParent(hwnd)) SetParent(hwnd, nullptr);
+            if (mode != surface_mode::texture && GetParent(hwnd)) SetParent(hwnd, nullptr);
             DestroyWindow(hwnd);
         }
         dc = nullptr;
@@ -830,7 +811,7 @@ struct runtime_visualizer::impl_t
         RECT r{};
         if (!GetClientRect(hwnd, &r)) return;
         dpi.store(float(GetDpiForWindow(hwnd)) / 96.0f);
-        window_size(r.right, r.bottom, cfg.shown() && !IsIconic(hwnd));
+        update_size(r.right, r.bottom, cfg.shown() && !IsIconic(hwnd));
     }
 
     void apply_window(change what)
@@ -997,7 +978,14 @@ struct runtime_visualizer::impl_t
             return b >= 3 ? TRUE : 0;
         }
         case WM_CAPTURECHANGED:
-            if (held) push([this] { cancel_input(false); });
+            if (held)
+            {
+                event_queue.push([this] {
+                    cancel_input(false);
+                    wake();
+                });
+                wake_event();
+            }
             held = 0;
             return 0;
         case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL:
@@ -1136,8 +1124,8 @@ struct runtime_visualizer::impl_t
 
     void create_surface()
     {
-        const bool hidden = offscreen.load();
-        if (texture)
+        const bool hidden = mode == surface_mode::offscreen;
+        if (mode == surface_mode::texture)
         {
             const int attrs[] = {GLX_PBUFFER_WIDTH, 1, GLX_PBUFFER_HEIGHT, 1, None};
             drawable = glXCreatePbuffer(gl, config_id, attrs);
@@ -1217,7 +1205,7 @@ struct runtime_visualizer::impl_t
     {
         require(glXMakeContextCurrent(gl, drawable, drawable, context) == True,
                 "绑定 GLX 上下文失败");
-        if (texture || offscreen) return;
+        if (mode != surface_mode::window) return;
         using ext_fn = void(*)(Display*, GLXDrawable, int);
         using mesa_fn = int(*)(unsigned);
         using sgi_fn = int(*)(int);
@@ -1249,8 +1237,8 @@ struct runtime_visualizer::impl_t
     {
         native.store(nullptr);
         if (gl && context) glXDestroyContext(gl, context);
-        if (gl && texture && drawable) glXDestroyPbuffer(gl, drawable);
-        if (gl && !texture) XCloseDisplay(gl);
+        if (gl && mode == surface_mode::texture && drawable) glXDestroyPbuffer(gl, drawable);
+        if (gl && mode != surface_mode::texture) XCloseDisplay(gl);
         if (ic) XDestroyIC(ic);
         if (im) XCloseIM(im);
         if (x && win) XDestroyWindow(x, win);
@@ -1273,7 +1261,7 @@ struct runtime_visualizer::impl_t
     }
     void report_size()
     {
-        window_size(client_w, client_h, mapped && cfg.shown());
+        update_size(client_w, client_h, mapped && cfg.shown());
     }
     void apply_window(change what)
     {
@@ -1565,8 +1553,8 @@ struct runtime_visualizer::impl_t
 
     bool can_render() const noexcept
     {
-        if (!visible || !cb.draw
-            || (!texture && !offscreen && native.load(std::memory_order_acquire) == nullptr))
+        if (!frame_visible.load(std::memory_order_acquire) || !cb.draw
+            || (mode == surface_mode::window && native.load(std::memory_order_acquire) == nullptr))
             return false;
         return width > 0 && height > 0 && width <= max_extent && height <= max_extent;
     }
@@ -1580,8 +1568,11 @@ struct runtime_visualizer::impl_t
             const bool woken = pending.exchange(false, std::memory_order_acq_rel);
             if (!live) break;
             if (!woken) continue;
-            drain(tasks, true);
+            std::function<void()> f;
+            while (render_queue.try_pop(f))
+                if (f) f();
             if (!live) break;
+            apply_pending_size();
             frame();
             if (!live) break;
             if (continuous.load(std::memory_order_acquire) && can_render())
@@ -1601,18 +1592,14 @@ struct runtime_visualizer::impl_t
             glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
             glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &max_rbo);
             max_extent = std::min(max_tex, max_rbo);
-            if (texture) max_extent = std::min(max_extent, int(fs::size_mask));
+            if (mode == surface_mode::texture)
+                max_extent = std::min(max_extent, int(frame_slot::size_mask));
             require(max_extent > 0, "无法取得渲染目标尺寸上限");
             if (live)
             {
                 entered = true;
-                if (texture || offscreen) dpi.store(cfg.scale);
                 if (cb.init) cb.init();
-                if (texture || offscreen)
-                {
-                    size(cfg.w, cfg.h, cfg.shown());
-                    if (texture && cb.shape) cb.shape(cfg.cursor);
-                }
+                apply_pending_size();
                 complete(live.load());
                 render_loop();
             }
@@ -1639,11 +1626,23 @@ struct runtime_visualizer::impl_t
         try
         {
             create_surface();
+            if (mode != surface_mode::window)
+            {
+                dpi.store(cfg.scale, std::memory_order_release);
+                update_size(cfg.w, cfg.h, cfg.shown());
+                if (mode == surface_mode::texture && cb.shape)
+                    cb.shape(cfg.cursor);
+            }
             renderer = std::thread([this] { render_main(); });
             // 收到停止请求后仍继续响应窗口消息，直到渲染线程解绑上下文
             while (!render_done)
             {
-                if (live) drain(events, false);
+                if (live)
+                {
+                    std::function<void()> f;
+                    while (event_queue.try_pop(f))
+                        if (f) f();
+                }
                 if (!render_done) pump();
             }
         }
@@ -1665,19 +1664,18 @@ struct runtime_visualizer::impl_t
     }
 #endif
 
-    bool start(surface_mode mode, bool wait)
+    bool start(surface_mode surface, bool wait)
     {
         {
             std::lock_guard lock(setup);
             if (started) return false;
             started = true;
-            texture.store(mode == surface_mode::texture);
-            offscreen.store(mode == surface_mode::offscreen);
+            this->mode = surface;
             try
             {
-                if (texture)
+                if (surface == surface_mode::texture)
                 {
-                    require(fs::supported(&published_slot), "帧槽地址未对齐或不支持无锁 64 位原子操作");
+                    require(frame_slot::supported(&published_slot), "帧槽地址未对齐或不支持无锁 64 位原子操作");
                     share();
                 }
                 make_signal();
@@ -1689,7 +1687,7 @@ struct runtime_visualizer::impl_t
                 SPDLOG_ERROR("启动失败：{}", e.what());
                 live.store(false);
                 complete(false);
-                if (texture) dispose();
+                if (surface == surface_mode::texture) dispose();
                 return false;
             }
         }
@@ -1722,8 +1720,8 @@ struct runtime_visualizer::impl_t
 #endif
         worker.join();
         // 停止时不再执行遗留任务，及时释放闭包持有的外部资源
-        tasks.clear();
-        events.clear();
+        render_queue.clear();
+        event_queue.clear();
     }
 };
 
@@ -1750,45 +1748,120 @@ inline const runtime_visualizer::frame_target& runtime_visualizer::current_targe
 }
 inline std::uint64_t* runtime_visualizer::frame_slot_address() const
 {
-    return impl->texture ? &impl->published_slot : nullptr;
+    return impl->mode == surface_mode::texture ? &impl->published_slot : nullptr;
 }
 
 inline void runtime_visualizer::set_parent_window(void* parent)
 {
-    impl->configure(impl_t::change::parent, [parent](auto& c) { c.parent = parent; });
+    if (!impl->live.load())
+    {
+        impl->cfg.parent = parent;
+        return;
+    }
+    if (impl->mode != surface_mode::window)
+        return;
+    impl->event_queue.push([this, parent]() {
+        impl->cfg.parent = parent;
+        impl->apply_window(impl_t::change::parent);
+    });
+    impl->wake_event();
 }
 inline void runtime_visualizer::set_rect(int x, int y, int width, int height)
 {
-    impl->configure(impl_t::change::rect, [=](auto& c) {
-        c.x = x;
-        c.y = y;
-        c.w = width;
-        c.h = height;
+    if (!impl->live.load())
+    {
+        impl->cfg.x = x;
+        impl->cfg.y = y;
+        impl->cfg.w = width;
+        impl->cfg.h = height;
+        return;
+    }
+    impl->event_queue.push([this, x, y, width, height]() {
+        impl->cfg.x = x;
+        impl->cfg.y = y;
+        impl->cfg.w = width;
+        impl->cfg.h = height;
+        if (impl->mode == surface_mode::window)
+            impl->apply_window(impl_t::change::rect);
+        else
+            impl->update_size(width, height, impl->cfg.shown());
     });
+    impl->wake_event();
 }
 inline void runtime_visualizer::set_visible(bool visible)
 {
-    impl->configure(impl_t::change::visible, [visible](auto& c) { c.visible = visible; });
+    if (!impl->live.load())
+    {
+        impl->cfg.visible = visible;
+        return;
+    }
+    impl->event_queue.push([this, visible]() {
+        impl->cfg.visible = visible;
+        if (impl->mode == surface_mode::window)
+            impl->apply_window(impl_t::change::visible);
+        else
+            impl->update_size(impl->cfg.w, impl->cfg.h, impl->cfg.shown());
+    });
+    impl->wake_event();
 }
 inline void runtime_visualizer::set_title(const char* title)
 {
-    impl->configure(impl_t::change::title, [s = std::string(title ? title : "")](auto& c) {
-        c.title = s;
+    std::string value = title ? title : "";
+    if (!impl->live.load())
+    {
+        impl->cfg.title = std::move(value);
+        return;
+    }
+    if (impl->mode != surface_mode::window)
+        return;
+    impl->event_queue.push([this, value = std::move(value)]() {
+        impl->cfg.title = value;
+        impl->apply_window(impl_t::change::title);
     });
+    impl->wake_event();
 }
 inline void runtime_visualizer::set_focus()
 {
-    impl->event([p = impl.get()] { p->focus_window(); });
+    if (!impl->live.load())
+        return;
+    impl->event_queue.push([this]() {
+        if (impl->mode == surface_mode::window)
+            impl->focus_window();
+    });
+    impl->wake_event();
 }
 inline void runtime_visualizer::set_cursor_shape(cursor_shape shape)
 {
-    if (static_cast<unsigned>(shape) > static_cast<unsigned>(cursor_shape::hidden)) return;
-    impl->configure(impl_t::change::cursor, [shape](auto& c) { c.cursor = shape; });
+    if (static_cast<unsigned>(shape) > static_cast<unsigned>(cursor_shape::hidden))
+        return;
+    if (!impl->live.load())
+    {
+        impl->cfg.cursor = shape;
+        return;
+    }
+    if (impl->mode == surface_mode::offscreen)
+        return;
+    impl->event_queue.push([this, shape]() {
+        impl->cfg.cursor = shape;
+        if (impl->mode == surface_mode::window)
+            impl->apply_window(impl_t::change::cursor);
+        else if (impl->cb.shape)
+            impl->cb.shape(shape);
+    });
+    impl->wake_event();
 }
 inline void runtime_visualizer::set_display_scale(float scale)
 {
-    if (std::isfinite(scale) && scale > 0)
-        impl->configure(impl_t::change::scale, [scale](auto& c) { c.scale = scale; });
+    if (!std::isfinite(scale) || scale <= 0)
+        return;
+    if (!impl->live.load())
+    {
+        impl->cfg.scale = scale;
+        return;
+    }
+    if (impl->mode == surface_mode::window)
+        return;
+    impl->dpi.store(scale, std::memory_order_release);
 }
 inline void runtime_visualizer::set_continuous_render(bool auto_render)
 {
@@ -1803,11 +1876,13 @@ inline void runtime_visualizer::request_redraw()
 }
 inline void runtime_visualizer::enqueue_event(std::function<void()> f)
 {
-    impl->event(std::move(f));
+    impl->event_queue.push(std::move(f));
+    impl->wake_event();
 }
 inline void runtime_visualizer::enqueue_render(std::function<void()> f)
 {
-    impl->push(std::move(f));
+    impl->render_queue.push(std::move(f));
+    impl->wake();
 }
 
 // 回调类型与内部存储使用同一个定义，注册阶段不跨线程写入
@@ -1846,55 +1921,82 @@ inline void runtime_visualizer::register_drop(
 
 inline void runtime_visualizer::post_mouse_button(int b, int action, double x, double y, int mods)
 {
-    impl->push([p = impl.get(), b, action, x, y, mods] {
-        p->mouse_x = x;
-        p->mouse_y = y;
-        if (action) p->buttons[b] = true;
-        else if (!p->buttons.erase(b)) return;
-        if (p->cb.button) p->cb.button(b, action, x, y, mods);
+    impl->event_queue.push([this, b, action, x, y, mods]() {
+        impl->mouse_x = x;
+        impl->mouse_y = y;
+        if (action)
+            impl->buttons[b] = true;
+        else if (!impl->buttons.erase(b))
+            return;
+        if (impl->cb.button)
+            impl->cb.button(b, action, x, y, mods);
+        impl->wake();
     });
+    impl->wake_event();
 }
 inline void runtime_visualizer::post_cursor_pos(double x, double y)
 {
-    impl->push([p = impl.get(), x, y] {
-        p->mouse_x = x;
-        p->mouse_y = y;
-        if (p->cb.motion) p->cb.motion(x, y);
+    impl->event_queue.push([this, x, y]() {
+        impl->mouse_x = x;
+        impl->mouse_y = y;
+        if (impl->cb.motion)
+            impl->cb.motion(x, y);
+        impl->wake();
     });
+    impl->wake_event();
 }
 inline void runtime_visualizer::post_cursor_enter(bool entered)
 {
-    impl->push([p = impl.get(), entered] {
-        if (p->cb.enter) p->cb.enter(entered);
+    impl->event_queue.push([this, entered]() {
+        if (impl->cb.enter)
+            impl->cb.enter(entered);
+        impl->wake();
     });
+    impl->wake_event();
 }
 inline void runtime_visualizer::post_scroll(double dx, double dy, int mods)
 {
-    impl->push([p = impl.get(), dx, dy, mods] {
-        if (p->cb.scroll) p->cb.scroll(dx, dy, mods);
+    impl->event_queue.push([this, dx, dy, mods]() {
+        if (impl->cb.scroll)
+            impl->cb.scroll(dx, dy, mods);
+        impl->wake();
     });
+    impl->wake_event();
 }
 inline void runtime_visualizer::post_key(int key, int scan, int action, int mods)
 {
-    impl->push([p = impl.get(), key, scan, action, mods] {
-        if (action) p->keys[key] = scan;
-        else if (!p->keys.erase(key)) return;
-        if (p->cb.key) p->cb.key(key, scan, action, mods);
+    impl->event_queue.push([this, key, scan, action, mods]() {
+        if (action)
+            impl->keys[key] = scan;
+        else if (!impl->keys.erase(key))
+            return;
+        if (impl->cb.key)
+            impl->cb.key(key, scan, action, mods);
+        impl->wake();
     });
+    impl->wake_event();
 }
 inline void runtime_visualizer::post_char(unsigned int codepoint)
 {
-    if (codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff)) return;
-    impl->push([p = impl.get(), codepoint] {
-        if (p->cb.text) p->cb.text(codepoint);
+    if (codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff))
+        return;
+    impl->event_queue.push([this, codepoint]() {
+        if (impl->cb.text)
+            impl->cb.text(codepoint);
+        impl->wake();
     });
+    impl->wake_event();
 }
 inline void runtime_visualizer::post_focus(bool focused)
 {
-    impl->push([p = impl.get(), focused] {
-        if (!focused) p->cancel_input(true);
-        if (p->cb.focus) p->cb.focus(focused);
+    impl->event_queue.push([this, focused]() {
+        if (!focused)
+            impl->cancel_input(true);
+        if (impl->cb.focus)
+            impl->cb.focus(focused);
+        impl->wake();
     });
+    impl->wake_event();
 }
 inline void runtime_visualizer::post_drop(int count, const char* const* paths, double x, double y)
 {

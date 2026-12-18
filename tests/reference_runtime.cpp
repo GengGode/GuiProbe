@@ -263,6 +263,7 @@ void test_window()
     std::atomic<DWORD> render_thread{0};
     std::atomic<DWORD> init_thread{0};
     std::atomic<DWORD> input_thread{0};
+    std::atomic<DWORD> event_thread{0};
     std::atomic<int> button_calls{0};
     std::atomic<int> motion_calls{0};
     std::atomic<int> scroll_calls{0};
@@ -338,6 +339,8 @@ void test_window()
 
     REQUIRE(rv.initialize(runtime_visualizer::surface_mode::window, true));
     REQUIRE(rv.running());
+    rv.enqueue_event([&] { event_thread = GetCurrentThreadId(); });
+    REQUIRE(wait_until([&] { return event_thread.load() != 0; }));
     const DWORD main_thread = GetCurrentThreadId();
     REQUIRE(wait_until([&] { return init_calls.load() == 1 && frame_calls.load() >= 1; }));
     REQUIRE(init_thread.load() == render_thread.load());
@@ -366,7 +369,8 @@ void test_window()
     REQUIRE(last_key.load() == 65);
     REQUIRE(last_key_action.load() == 0);
     REQUIRE(last_codepoint.load() == 0x4e2d);
-    REQUIRE(input_thread.load() == render_thread.load());
+    REQUIRE(input_thread.load() == event_thread.load());
+    REQUIRE(input_thread.load() != render_thread.load());
 
     const int button_before = button_calls.load();
     const int key_before = key_calls.load();
@@ -391,7 +395,6 @@ void test_window()
 
     std::atomic<bool> event_done{false};
     std::atomic<bool> render_task_done{false};
-    std::atomic<DWORD> event_thread{0};
     std::atomic<DWORD> render_task_thread{0};
     rv.enqueue_event([&] {
         event_thread = GetCurrentThreadId();
@@ -493,6 +496,7 @@ void test_texture()
         std::atomic<unsigned int> target_fbo{0};
         std::atomic<DWORD> render_thread{0};
         std::atomic<DWORD> input_thread{0};
+        std::atomic<DWORD> event_thread{0};
         std::atomic<int> motion_calls{0};
         std::atomic<int> char_calls{0};
         rv.register_initialize([&] { ++init_calls; });
@@ -527,6 +531,8 @@ void test_texture()
 
         REQUIRE(rv.initialize(runtime_visualizer::surface_mode::texture, true));
         REQUIRE(rv.running());
+        rv.enqueue_event([&] { event_thread = GetCurrentThreadId(); });
+        REQUIRE(wait_until([&] { return event_thread.load() != 0; }));
         REQUIRE(init_calls.load() == 1);
         std::uint64_t* slot = rv.frame_slot_address();
         REQUIRE(slot != nullptr);
@@ -617,11 +623,11 @@ void test_texture()
         rv.post_cursor_pos(3.0, 4.0);
         rv.post_char(0x41);
         REQUIRE(wait_until([&] { return motion_calls.load() >= 1 && char_calls.load() >= 1; }));
-        REQUIRE(input_thread.load() == render_thread.load());
+        REQUIRE(input_thread.load() == event_thread.load());
+        REQUIRE(input_thread.load() != render_thread.load());
 
         std::atomic<bool> event_done{false};
         std::atomic<bool> render_task_done{false};
-        std::atomic<DWORD> event_thread{0};
         std::atomic<DWORD> render_task_thread{0};
         rv.enqueue_event([&] {
             event_thread = GetCurrentThreadId();
@@ -671,6 +677,7 @@ void test_offscreen()
     std::atomic<int> pixel_a{0};
     std::atomic<DWORD> render_thread{0};
     std::atomic<DWORD> input_thread{0};
+    std::atomic<DWORD> event_thread{0};
     std::atomic<int> motion_calls{0};
     std::atomic<int> button_calls{0};
 
@@ -717,6 +724,8 @@ void test_offscreen()
 
     REQUIRE(rv.initialize(runtime_visualizer::surface_mode::offscreen, true));
     REQUIRE(rv.running());
+    rv.enqueue_event([&] { event_thread = GetCurrentThreadId(); });
+    REQUIRE(wait_until([&] { return event_thread.load() != 0; }));
     REQUIRE(init_calls.load() == 1);
     REQUIRE(rv.native_window() == nullptr);
     REQUIRE(rv.frame_slot_address() == nullptr);
@@ -740,17 +749,20 @@ void test_offscreen()
     rv.post_mouse_button(0, 1, 4.0, 5.0, 0);
     rv.post_mouse_button(0, 0, 4.0, 5.0, 0);
     REQUIRE(wait_until([&] { return motion_calls.load() >= 1 && button_calls.load() >= 2; }));
-    REQUIRE(input_thread.load() == render_thread.load());
+    REQUIRE(input_thread.load() == event_thread.load());
+    REQUIRE(input_thread.load() != render_thread.load());
 
     REQUIRE(wait_until_frame_quiet(frame_calls));
     const int frames_before_hide = frame_calls.load();
     std::atomic<bool> hide_processed{false};
     rv.set_visible(false);
-    rv.enqueue_render([&] { hide_processed = true; });
+    rv.enqueue_event([&] { hide_processed = true; });
     rv.request_redraw();
     REQUIRE(wait_until([&] { return hide_processed.load(); }));
+    REQUIRE(wait_until_frame_quiet(frame_calls));
+    const int frames_after_hide = frame_calls.load();
     std::this_thread::sleep_for(200ms);
-    REQUIRE(frame_calls.load() == frames_before_hide);
+    REQUIRE(frame_calls.load() == frames_after_hide);
 
     rv.set_visible(true);
     rv.request_redraw();
@@ -770,7 +782,6 @@ void test_offscreen()
 
     std::atomic<bool> event_done{false};
     std::atomic<bool> render_task_done{false};
-    std::atomic<DWORD> event_thread{0};
     std::atomic<DWORD> render_task_thread{0};
     rv.enqueue_event([&] {
         event_thread = GetCurrentThreadId();
