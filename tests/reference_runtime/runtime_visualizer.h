@@ -566,22 +566,19 @@ struct runtime_visualizer::impl_t
 
     void retire()
     {
-        if (mode == surface_mode::texture)
+        std::atomic_ref<std::uint64_t> word(published_slot);
+        auto old = word.load(std::memory_order_acquire);
+        while (old)
         {
-            std::atomic_ref<std::uint64_t> word(published_slot);
-            auto old = word.load(std::memory_order_acquire);
-            while (old)
+            if ((old & frame_slot::state_mask) != frame_slot::idle)
             {
-                if ((old & frame_slot::state_mask) != frame_slot::idle)
-                {
-                    // 异常退出时仍不能删除宿主在用的纹理，宿主必须独立完成归还
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                    old = word.load(std::memory_order_acquire);
-                    continue;
-                }
-                if (word.compare_exchange_weak(old, 0, std::memory_order_acq_rel, std::memory_order_acquire))
-                    break;
+                // 异常退出时仍不能删除宿主在用的纹理，宿主必须独立完成归还
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                old = word.load(std::memory_order_acquire);
+                continue;
             }
+            if (word.compare_exchange_weak(old, 0, std::memory_order_acq_rel, std::memory_order_acquire))
+                break;
         }
         published = retained = nullptr;
         target = {};
@@ -603,7 +600,7 @@ struct runtime_visualizer::impl_t
         if (FAILED(DwmFlush()))
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
 #else
-        if (mode != surface_mode::window || !swap_sync)
+        if (!swap_sync)
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
 #endif
         image& out = writable();
