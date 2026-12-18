@@ -352,9 +352,6 @@ struct runtime_visualizer::impl_t
     std::atomic<bool> continuous{false};
     std::atomic<void*> native{nullptr};
     std::atomic<float> dpi{1.0f};
-    std::atomic<int> pending_width{0};
-    std::atomic<int> pending_height{0};
-    std::atomic<bool> frame_visible{false};
     alignas(std::atomic_ref<std::uint64_t>::required_alignment) std::uint64_t published_slot = 0;
 
     // =====================================================================
@@ -364,11 +361,13 @@ struct runtime_visualizer::impl_t
     std::unordered_map<int, int> keys;
     std::unordered_map<int, bool> buttons;
     bool closing = false;
+    bool surface_created = false;
 
     // =====================================================================
     // 渲染线程状态
     // =====================================================================
     int width = 0, height = 0;
+    bool visible = false;
     frame_target target{};
 
     static void require(bool ok, const char* message)
@@ -399,25 +398,18 @@ struct runtime_visualizer::impl_t
         wake_event();
     }
 
-    // 事件线程写入，渲染线程读取
+    // 事件线程投递尺寸/可见性事件，渲染线程应用
     void update_size(int w, int h, bool show)
     {
-        pending_width.store(w, std::memory_order_release);
-        pending_height.store(h, std::memory_order_release);
-        frame_visible.store(show && w > 0 && h > 0, std::memory_order_release);
+        render_queue.push([this, w, h, show] {
+            visible = show && w > 0 && h > 0;
+            if (width == w && height == h)
+                return;
+            width = w;
+            height = h;
+            if (cb.resize) cb.resize(w, h);
+        });
         wake();
-    }
-
-    // 渲染线程应用尺寸变化，并在渲染线程调用 resize 回调
-    void apply_pending_size()
-    {
-        const int w = pending_width.load(std::memory_order_acquire);
-        const int h = pending_height.load(std::memory_order_acquire);
-        if (width == w && height == h)
-            return;
-        width = w;
-        height = h;
-        if (cb.resize) cb.resize(w, h);
     }
 
     void close_request()
@@ -595,8 +587,7 @@ struct runtime_visualizer::impl_t
 
     void frame()
     {
-        if (!frame_visible.load(std::memory_order_acquire) || !cb.draw
-            || (mode == surface_mode::window && !native.load()))
+        if (!visible || !cb.draw || (mode == surface_mode::window && !native.load()))
             return;
         if (width > max_extent || height > max_extent)
         {
@@ -1553,7 +1544,7 @@ struct runtime_visualizer::impl_t
 
     bool can_render() const noexcept
     {
-        if (!frame_visible.load(std::memory_order_acquire) || !cb.draw
+        if (!visible || !cb.draw
             || (mode == surface_mode::window && native.load(std::memory_order_acquire) == nullptr))
             return false;
         return width > 0 && height > 0 && width <= max_extent && height <= max_extent;
@@ -1572,7 +1563,6 @@ struct runtime_visualizer::impl_t
             while (render_queue.try_pop(f))
                 if (f) f();
             if (!live) break;
-            apply_pending_size();
             frame();
             if (!live) break;
             if (continuous.load(std::memory_order_acquire) && can_render())
@@ -1599,7 +1589,9 @@ struct runtime_visualizer::impl_t
             {
                 entered = true;
                 if (cb.init) cb.init();
-                apply_pending_size();
+                std::function<void()> f;
+                while (render_queue.try_pop(f))
+                    if (f) f();
                 complete(live.load());
                 render_loop();
             }
@@ -1625,6 +1617,9 @@ struct runtime_visualizer::impl_t
         std::thread renderer;
         try
         {
+            std::function<void()> f;
+            while (event_queue.try_pop(f))
+                if (f) f();
             create_surface();
             if (mode != surface_mode::window)
             {
@@ -1633,13 +1628,13 @@ struct runtime_visualizer::impl_t
                 if (mode == surface_mode::texture && cb.shape)
                     cb.shape(cfg.cursor);
             }
+            surface_created = true;
             renderer = std::thread([this] { render_main(); });
             // 收到停止请求后仍继续响应窗口消息，直到渲染线程解绑上下文
             while (!render_done)
             {
                 if (live)
                 {
-                    std::function<void()> f;
                     while (event_queue.try_pop(f))
                         if (f) f();
                 }
@@ -1753,14 +1748,9 @@ inline std::uint64_t* runtime_visualizer::frame_slot_address() const
 
 inline void runtime_visualizer::set_parent_window(void* parent)
 {
-    if (!impl->live.load())
-    {
-        impl->cfg.parent = parent;
-        return;
-    }
-    if (impl->mode != surface_mode::window)
-        return;
     impl->event_queue.push([this, parent]() {
+        if (impl->mode != surface_mode::window)
+            return;
         impl->cfg.parent = parent;
         impl->apply_window(impl_t::change::parent);
     });
@@ -1768,14 +1758,6 @@ inline void runtime_visualizer::set_parent_window(void* parent)
 }
 inline void runtime_visualizer::set_rect(int x, int y, int width, int height)
 {
-    if (!impl->live.load())
-    {
-        impl->cfg.x = x;
-        impl->cfg.y = y;
-        impl->cfg.w = width;
-        impl->cfg.h = height;
-        return;
-    }
     impl->event_queue.push([this, x, y, width, height]() {
         impl->cfg.x = x;
         impl->cfg.y = y;
@@ -1790,11 +1772,6 @@ inline void runtime_visualizer::set_rect(int x, int y, int width, int height)
 }
 inline void runtime_visualizer::set_visible(bool visible)
 {
-    if (!impl->live.load())
-    {
-        impl->cfg.visible = visible;
-        return;
-    }
     impl->event_queue.push([this, visible]() {
         impl->cfg.visible = visible;
         if (impl->mode == surface_mode::window)
@@ -1807,14 +1784,9 @@ inline void runtime_visualizer::set_visible(bool visible)
 inline void runtime_visualizer::set_title(const char* title)
 {
     std::string value = title ? title : "";
-    if (!impl->live.load())
-    {
-        impl->cfg.title = std::move(value);
-        return;
-    }
-    if (impl->mode != surface_mode::window)
-        return;
     impl->event_queue.push([this, value = std::move(value)]() {
+        if (impl->mode != surface_mode::window)
+            return;
         impl->cfg.title = value;
         impl->apply_window(impl_t::change::title);
     });
@@ -1822,8 +1794,6 @@ inline void runtime_visualizer::set_title(const char* title)
 }
 inline void runtime_visualizer::set_focus()
 {
-    if (!impl->live.load())
-        return;
     impl->event_queue.push([this]() {
         if (impl->mode == surface_mode::window)
             impl->focus_window();
@@ -1834,18 +1804,13 @@ inline void runtime_visualizer::set_cursor_shape(cursor_shape shape)
 {
     if (static_cast<unsigned>(shape) > static_cast<unsigned>(cursor_shape::hidden))
         return;
-    if (!impl->live.load())
-    {
-        impl->cfg.cursor = shape;
-        return;
-    }
-    if (impl->mode == surface_mode::offscreen)
-        return;
     impl->event_queue.push([this, shape]() {
+        if (impl->mode == surface_mode::offscreen)
+            return;
         impl->cfg.cursor = shape;
         if (impl->mode == surface_mode::window)
             impl->apply_window(impl_t::change::cursor);
-        else if (impl->cb.shape)
+        else if (impl->surface_created && impl->cb.shape)
             impl->cb.shape(shape);
     });
     impl->wake_event();
@@ -1854,14 +1819,14 @@ inline void runtime_visualizer::set_display_scale(float scale)
 {
     if (!std::isfinite(scale) || scale <= 0)
         return;
-    if (!impl->live.load())
-    {
+    impl->event_queue.push([this, scale]() {
+        if (impl->mode == surface_mode::window)
+            return;
         impl->cfg.scale = scale;
-        return;
-    }
-    if (impl->mode == surface_mode::window)
-        return;
-    impl->dpi.store(scale, std::memory_order_release);
+        if (impl->surface_created)
+            impl->dpi.store(scale, std::memory_order_release);
+    });
+    impl->wake_event();
 }
 inline void runtime_visualizer::set_continuous_render(bool auto_render)
 {
