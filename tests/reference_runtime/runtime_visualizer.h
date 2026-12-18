@@ -751,7 +751,10 @@ struct runtime_visualizer::impl_t
         }
         require(pixel_format && SetPixelFormat(dc, pixel_format, &format), "设置像素格式失败");
         if (shared)
+        {
+            update_size(cfg.w, cfg.h, cfg.shown());
             return;
+        }
 
         HGLRC temp = wglCreateContext(dc);
         require(temp != nullptr, "创建临时 WGL 上下文失败");
@@ -765,6 +768,7 @@ struct runtime_visualizer::impl_t
         if (hidden)
         {
             dpi.store(float(GetDpiForWindow(hwnd)) / 96.0f, std::memory_order_release);
+            update_size(cfg.w, cfg.h, cfg.shown());
             return;
         }
         native.store(hwnd);
@@ -1183,6 +1187,7 @@ struct runtime_visualizer::impl_t
             const int attrs[] = { GLX_PBUFFER_WIDTH, 1, GLX_PBUFFER_HEIGHT, 1, None };
             drawable = glXCreatePbuffer(gl, config_id, attrs);
             require(drawable != 0, "创建离屏缓冲失败");
+            update_size(cfg.w, cfg.h, cfg.shown());
             return;
         }
         x = XOpenDisplay(nullptr);
@@ -1244,6 +1249,7 @@ struct runtime_visualizer::impl_t
         if (hidden)
         {
             XSync(x, False);
+            update_size(cfg.w, cfg.h, cfg.shown());
             return;
         }
         wm_delete = atom("WM_DELETE_WINDOW");
@@ -1854,14 +1860,6 @@ struct runtime_visualizer::impl_t
                 if (f)
                     f();
             create_surface();
-            if (mode != surface_mode::window)
-            {
-                if (mode == surface_mode::texture)
-                    dpi.store(cfg.scale, std::memory_order_release);
-                update_size(cfg.w, cfg.h, cfg.shown());
-                if (mode == surface_mode::texture && cb.shape)
-                    cb.shape(cfg.cursor);
-            }
             renderer = std::thread([this] { render_main(); });
             // 收到停止请求后仍继续响应窗口消息，直到渲染线程解绑上下文
             while (!render_done)
