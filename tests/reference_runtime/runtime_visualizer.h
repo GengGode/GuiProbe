@@ -361,7 +361,6 @@ struct runtime_visualizer::impl_t
     std::unordered_map<int, int> keys;
     std::unordered_map<int, bool> buttons;
     bool closing = false;
-    bool surface_created = false;
 
     // =====================================================================
     // 渲染线程状态
@@ -1628,7 +1627,6 @@ struct runtime_visualizer::impl_t
                 if (mode == surface_mode::texture && cb.shape)
                     cb.shape(cfg.cursor);
             }
-            surface_created = true;
             renderer = std::thread([this] { render_main(); });
             // 收到停止请求后仍继续响应窗口消息，直到渲染线程解绑上下文
             while (!render_done)
@@ -1810,7 +1808,7 @@ inline void runtime_visualizer::set_cursor_shape(cursor_shape shape)
         impl->cfg.cursor = shape;
         if (impl->mode == surface_mode::window)
             impl->apply_window(impl_t::change::cursor);
-        else if (impl->surface_created && impl->cb.shape)
+        else if (impl->cb.shape)
             impl->cb.shape(shape);
     });
     impl->wake_event();
@@ -1823,8 +1821,7 @@ inline void runtime_visualizer::set_display_scale(float scale)
         if (impl->mode == surface_mode::window)
             return;
         impl->cfg.scale = scale;
-        if (impl->surface_created)
-            impl->dpi.store(scale, std::memory_order_release);
+        impl->dpi.store(scale, std::memory_order_release);
     });
     impl->wake_event();
 }
