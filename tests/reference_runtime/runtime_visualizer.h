@@ -12,7 +12,8 @@ struct runtime_visualizer
     enum class surface_mode
     {
         window,     // 独立窗口或嵌入式子窗口
-        texture     // 离屏共享纹理
+        texture,    // 宿主上下文共享的离屏纹理
+        offscreen   // 隐藏窗口载体，仅渲染到内部 FBO
     };
 
     enum class cursor_shape
@@ -45,7 +46,7 @@ struct runtime_visualizer
 
     // ---- 生命周期 ----
 
-    // 纹理模式要求调用线程已绑定宿主 OpenGL 上下文
+    // 纹理模式要求调用线程已绑定宿主 OpenGL 上下文；离屏模式不需要宿主上下文
     // 同步等待时返回初始化结果；异步时返回启动结果，后续失败记录日志
     bool initialize(surface_mode mode = surface_mode::window,
                     bool sync_wait = true);
@@ -69,7 +70,7 @@ struct runtime_visualizer
     // 宽高为渲染区域尺寸，纹理模式忽略位置，宽高非正时暂停出帧
     void set_rect(int x, int y, int width, int height);
 
-    // 纹理模式隐藏时暂停发布，保留最后一帧
+    // 隐藏时暂停出帧，纹理模式保留最后一帧
     void set_visible(bool visible);
 
     // 仅独立窗口，返回前拷贝 UTF-8 标题
@@ -145,7 +146,7 @@ struct runtime_visualizer
         std::function<void(int count, const char* const* paths, double x, double y)> func);
 
     // ---- 输入投递 ----
-    // 两种模式均支持任意线程异步投递，纹理模式由宿主转发
+    // 所有模式均支持任意线程异步投递，纹理/离屏模式由宿主转发
 
     void post_mouse_button(int button, int action, double x, double y, int mods);
     void post_cursor_pos(double x, double y);
@@ -160,7 +161,7 @@ struct runtime_visualizer
 
     // ---- 状态查询 ----
 
-    // 任意线程查询；纹理模式或窗口无效时返回空指针
+    // 任意线程查询；纹理/离屏模式或窗口无效时返回空指针
     void* native_window() const;
     float display_scale() const;
 
@@ -195,7 +196,7 @@ struct runtime_visualizer
         static void release(std::uint64_t* address);
     };
 
-    // 仅纹理模式，窗口模式返回空指针
+    // 仅纹理模式，窗口/离屏模式返回空指针
     // 位 0~31 为纹理名，32~46 为宽，47~61 为高，62~63 为消费状态
     // 地址在对象析构前稳定；宿主只通过上述工具取得和归还帧
     std::uint64_t* frame_slot_address() const;
@@ -321,7 +322,7 @@ struct runtime_visualizer::impl_t
     enum class change { parent, rect, visible, title, cursor, scale };
     std::mutex setup;
     bool started = false;
-    std::atomic<bool> live{false}, texture{false}, render_done{false};
+    std::atomic<bool> live{false}, texture{false}, offscreen{false}, render_done{false};
     std::atomic<bool> continuous{false};
     std::atomic<void*> native{nullptr};
     std::atomic<float> dpi{1.0f};
@@ -424,9 +425,11 @@ struct runtime_visualizer::impl_t
             apply(cfg);
             return;
         }
-        if (texture)
+        if (texture || offscreen)
         {
             if (what == change::parent || what == change::title)
+                return;
+            if (offscreen.load() && what == change::cursor)
                 return;
             push([this, what, apply = std::move(apply)] {
                 apply(cfg);
@@ -613,7 +616,7 @@ struct runtime_visualizer::impl_t
 
     void frame()
     {
-        if (!visible || !cb.draw || (!texture && !native.load()))
+        if (!visible || !cb.draw || (!texture && !offscreen && !native.load()))
             return;
         if (width > max_extent || height > max_extent)
         {
@@ -621,12 +624,12 @@ struct runtime_visualizer::impl_t
             return;
         }
         // 帧节奏优先使用平台的呈现同步：Windows 用 DwmFlush，Linux 窗口模式用
-        // 交换缓冲的垂直同步；Linux 纹理模式两者都没有时退回固定休眠。
+        // 交换缓冲的垂直同步；Linux 纹理/离屏模式两者都没有时退回固定休眠。
 #ifdef _WIN32
         if (FAILED(DwmFlush()))
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
 #else
-        if (texture || !swap_sync)
+        if (texture || offscreen || !swap_sync)
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
 #endif
         image& out = writable();
@@ -644,7 +647,7 @@ struct runtime_visualizer::impl_t
         glDisable(GL_SCISSOR_TEST);
         if (texture)
             publish(out);
-        else
+        else if (!offscreen)
         {
             if (!native.load()) return;
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
@@ -720,8 +723,10 @@ struct runtime_visualizer::impl_t
 
     void create_surface()
     {
-        bool off = texture.load();
-        auto parent = static_cast<HWND>(cfg.parent);
+        const bool shared = texture.load();
+        const bool hidden = offscreen.load();
+        const bool off = shared || hidden;
+        auto parent = hidden ? nullptr : static_cast<HWND>(cfg.parent);
         require(off || !parent || IsWindow(parent), "父窗口无效");
         class_name = L"rv_" + std::to_wstring(reinterpret_cast<std::uintptr_t>(this));
         WNDCLASSW wc{};
@@ -730,15 +735,30 @@ struct runtime_visualizer::impl_t
         wc.lpfnWndProc = off ? DefWindowProcW : wndproc;
         wc.lpszClassName = class_name.c_str();
         require(RegisterClassW(&wc) != 0, "注册窗口类失败");
-        DWORD style = off ? WS_POPUP : (parent ? WS_CHILD : WS_OVERLAPPEDWINDOW);
-        hwnd = CreateWindowExW(WS_EX_NOPARENTNOTIFY, wc.lpszClassName, L"",
-                               style | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
-                               0, 0, 1, 1, off ? HWND_MESSAGE : parent,
-                               nullptr, wc.hInstance, this);
+        DWORD style = WS_OVERLAPPEDWINDOW;
+        HWND owner = parent;
+        DWORD ex_style = WS_EX_NOPARENTNOTIFY;
+        if (shared)
+        {
+            style = WS_POPUP;
+            owner = HWND_MESSAGE;
+        }
+        else if (hidden)
+        {
+            style = WS_OVERLAPPEDWINDOW;
+            owner = nullptr;
+            ex_style |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        }
+        else if (parent != nullptr)
+        {
+            style = WS_CHILD;
+        }
+        hwnd = CreateWindowExW(ex_style, wc.lpszClassName, L"", style | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+                               0, 0, 1, 1, owner, nullptr, wc.hInstance, this);
         require(hwnd != nullptr, "创建原生窗口失败");
         dc = GetDC(hwnd);
         require(dc != nullptr, "获取窗口设备上下文失败");
-        if (!off)
+        if (!shared)
         {
             format.nSize = sizeof(format);
             format.nVersion = 1;
@@ -749,7 +769,7 @@ struct runtime_visualizer::impl_t
             pixel_format = ChoosePixelFormat(dc, &format);
         }
         require(pixel_format && SetPixelFormat(dc, pixel_format, &format), "设置像素格式失败");
-        if (off) return;
+        if (shared) return;
 
         HGLRC temp = wglCreateContext(dc);
         require(temp != nullptr, "创建临时 WGL 上下文失败");
@@ -760,6 +780,7 @@ struct runtime_visualizer::impl_t
         }
         wglDeleteContext(temp);
         require(context != nullptr, "创建 OpenGL 4.3 核心上下文失败");
+        if (hidden) return;
         native.store(hwnd);
         DragAcceptFiles(hwnd, TRUE);
         apply_window(change::title);
@@ -770,7 +791,7 @@ struct runtime_visualizer::impl_t
     {
         require(wglMakeCurrent(dc, context) != FALSE, "绑定 WGL 上下文失败");
         using interval_fn = BOOL(WINAPI*)(int);
-        if (!texture)
+        if (!texture && !offscreen)
             if (auto interval = reinterpret_cast<interval_fn>(proc("wglSwapIntervalEXT")))
                 interval(0);
     }
@@ -1116,6 +1137,7 @@ struct runtime_visualizer::impl_t
 
     void create_surface()
     {
+        const bool hidden = offscreen.load();
         if (texture)
         {
             const int attrs[] = {GLX_PBUFFER_WIDTH, 1, GLX_PBUFFER_HEIGHT, 1, None};
@@ -1149,15 +1171,22 @@ struct runtime_visualizer::impl_t
         XSetWindowAttributes a{};
         a.colormap = cmap;
         a.border_pixel = 0;
-        a.event_mask = ExposureMask | StructureNotifyMask | FocusChangeMask |
-                       PointerMotionMask | ButtonPressMask | ButtonReleaseMask |
-                       KeyPressMask | KeyReleaseMask | EnterWindowMask | LeaveWindowMask;
-        win = XCreateWindow(x, parent_id(), cfg.x, cfg.y, std::max(cfg.w, 1), std::max(cfg.h, 1),
+        a.event_mask = hidden ? 0
+                              : (ExposureMask | StructureNotifyMask | FocusChangeMask |
+                                 PointerMotionMask | ButtonPressMask | ButtonReleaseMask |
+                                 KeyPressMask | KeyReleaseMask | EnterWindowMask | LeaveWindowMask);
+        win = XCreateWindow(x, hidden ? RootWindow(x, screen) : parent_id(), hidden ? 0 : cfg.x,
+                            hidden ? 0 : cfg.y, std::max(cfg.w, 1), std::max(cfg.h, 1),
                             0, vi->depth, InputOutput, vi->visual,
                             CWColormap | CWBorderPixel | CWEventMask, &a);
         XFree(vi);
         require(win != 0, "创建 X11 窗口失败");
         drawable = win;
+        if (hidden)
+        {
+            XSync(x, False);
+            return;
+        }
         wm_delete = atom("WM_DELETE_WINDOW");
         wm_protocols = atom("WM_PROTOCOLS");
         XSetWMProtocols(x, win, &wm_delete, 1);
@@ -1189,7 +1218,7 @@ struct runtime_visualizer::impl_t
     {
         require(glXMakeContextCurrent(gl, drawable, drawable, context) == True,
                 "绑定 GLX 上下文失败");
-        if (texture) return;
+        if (texture || offscreen) return;
         using ext_fn = void(*)(Display*, GLXDrawable, int);
         using mesa_fn = int(*)(unsigned);
         using sgi_fn = int(*)(int);
@@ -1524,7 +1553,8 @@ struct runtime_visualizer::impl_t
 
     bool can_render() const noexcept
     {
-        if (!visible || !cb.draw || (!texture && native.load(std::memory_order_acquire) == nullptr))
+        if (!visible || !cb.draw
+            || (!texture && !offscreen && native.load(std::memory_order_acquire) == nullptr))
             return false;
         return width > 0 && height > 0 && width <= max_extent && height <= max_extent;
     }
@@ -1565,12 +1595,12 @@ struct runtime_visualizer::impl_t
             if (live)
             {
                 entered = true;
-                if (texture) dpi.store(cfg.scale);
+                if (texture || offscreen) dpi.store(cfg.scale);
                 if (cb.init) cb.init();
-                if (texture)
+                if (texture || offscreen)
                 {
                     size(cfg.w, cfg.h, cfg.shown());
-                    if (cb.shape) cb.shape(cfg.cursor);
+                    if (texture && cb.shape) cb.shape(cfg.cursor);
                 }
                 complete(live.load());
                 render_loop();
@@ -1632,6 +1662,7 @@ struct runtime_visualizer::impl_t
             if (started) return false;
             started = true;
             texture.store(mode == surface_mode::texture);
+            offscreen.store(mode == surface_mode::offscreen);
             try
             {
                 if (texture)

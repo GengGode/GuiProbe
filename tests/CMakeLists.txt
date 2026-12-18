@@ -76,7 +76,7 @@ set_tests_properties(single_header_off PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30
 add_executable(reference_runtime_test reference_runtime.cpp)
 set_cxx_compile_options(reference_runtime_test)
 target_link_libraries(reference_runtime_test PRIVATE guiprobe.interface glad::glad opengl32 user32 gdi32 shell32 dwmapi)
-foreach(reference_runtime_mode window embedded texture async)
+foreach(reference_runtime_mode window embedded texture offscreen async)
     add_test(NAME reference_${reference_runtime_mode} COMMAND reference_runtime_test ${reference_runtime_mode})
     set_tests_properties(reference_${reference_runtime_mode} PROPERTIES TIMEOUT 90)
 endforeach()

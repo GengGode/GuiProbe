@@ -637,6 +637,149 @@ void test_texture()
     without_context.destroy();
 }
 
+void test_offscreen()
+{
+    runtime_visualizer rv;
+    std::atomic<color> current_color{color{0.2f, 0.5f, 0.75f}};
+    std::atomic<int> init_calls{0};
+    std::atomic<int> frame_calls{0};
+    std::atomic<int> fini_calls{0};
+    std::atomic<int> resize_w{0};
+    std::atomic<int> resize_h{0};
+    std::atomic<int> target_w{0};
+    std::atomic<int> target_h{0};
+    std::atomic<int> pixel_r{0};
+    std::atomic<int> pixel_g{0};
+    std::atomic<int> pixel_b{0};
+    std::atomic<int> pixel_a{0};
+    std::atomic<DWORD> render_thread{0};
+    std::atomic<DWORD> input_thread{0};
+    std::atomic<int> motion_calls{0};
+    std::atomic<int> button_calls{0};
+
+    rv.register_initialize([&] { ++init_calls; });
+    rv.register_render([&](const runtime_visualizer::frame_target& target) {
+        render_thread = GetCurrentThreadId();
+        target_w = target.width;
+        target_h = target.height;
+        glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
+        glViewport(0, 0, target.width, target.height);
+        glDisable(GL_SCISSOR_TEST);
+        const color value = current_color.load();
+        glClearColor(value.r, value.g, value.b, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+    });
+    rv.register_resize([&](int width, int height) {
+        resize_w = width;
+        resize_h = height;
+    });
+    rv.register_frame_ready([&] {
+        const auto& target = rv.current_target();
+        unsigned char pixel[4] = {};
+        glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
+        glReadBuffer(GL_COLOR_ATTACHMENT0);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        pixel_r = pixel[0];
+        pixel_g = pixel[1];
+        pixel_b = pixel[2];
+        pixel_a = pixel[3];
+        ++frame_calls;
+    });
+    rv.register_destroy([&] { ++fini_calls; });
+    rv.register_cursor_pos([&](double, double) {
+        ++motion_calls;
+        input_thread = GetCurrentThreadId();
+    });
+    rv.register_mouse_button([&](int, int, double, double, int) {
+        ++button_calls;
+        input_thread = GetCurrentThreadId();
+    });
+    rv.set_rect(0, 0, 128, 96);
+    rv.set_visible(true);
+
+    REQUIRE(rv.initialize(runtime_visualizer::surface_mode::offscreen, true));
+    REQUIRE(rv.running());
+    REQUIRE(init_calls.load() == 1);
+    REQUIRE(rv.native_window() == nullptr);
+    REQUIRE(rv.frame_slot_address() == nullptr);
+    REQUIRE(resize_w.load() == 128);
+    REQUIRE(resize_h.load() == 96);
+    REQUIRE(wait_until([&] { return frame_calls.load() >= 1; }));
+    REQUIRE(render_thread.load() != 0);
+    REQUIRE(render_thread.load() != GetCurrentThreadId());
+    REQUIRE(target_w.load() == 128);
+    REQUIRE(target_h.load() == 96);
+
+    const auto check_color = [&](color expected) {
+        REQUIRE(std::abs(pixel_r.load() - channel(expected.r)) <= 4);
+        REQUIRE(std::abs(pixel_g.load() - channel(expected.g)) <= 4);
+        REQUIRE(std::abs(pixel_b.load() - channel(expected.b)) <= 4);
+        REQUIRE(std::abs(pixel_a.load() - 255) <= 1);
+    };
+    check_color(current_color.load());
+
+    rv.post_cursor_pos(4.0, 5.0);
+    rv.post_mouse_button(0, 1, 4.0, 5.0, 0);
+    rv.post_mouse_button(0, 0, 4.0, 5.0, 0);
+    REQUIRE(wait_until([&] { return motion_calls.load() >= 1 && button_calls.load() >= 2; }));
+    REQUIRE(input_thread.load() == render_thread.load());
+
+    REQUIRE(wait_until_frame_quiet(frame_calls));
+    const int frames_before_hide = frame_calls.load();
+    std::atomic<bool> hide_processed{false};
+    rv.set_visible(false);
+    rv.enqueue_render([&] { hide_processed = true; });
+    rv.request_redraw();
+    REQUIRE(wait_until([&] { return hide_processed.load(); }));
+    std::this_thread::sleep_for(200ms);
+    REQUIRE(frame_calls.load() == frames_before_hide);
+
+    rv.set_visible(true);
+    rv.request_redraw();
+    REQUIRE(wait_until([&] { return frame_calls.load() > frames_before_hide; }));
+
+    const int frames_before_resize = frame_calls.load();
+    current_color.store(color{0.0f, 1.0f, 0.0f});
+    rv.set_rect(0, 0, 160, 120);
+    REQUIRE(wait_until([&] { return resize_w.load() == 160 && resize_h.load() == 120; }));
+    REQUIRE(wait_until([&] {
+        return frame_calls.load() > frames_before_resize && target_w.load() == 160 && target_h.load() == 120;
+    }));
+    check_color(current_color.load());
+
+    rv.set_display_scale(1.25f);
+    REQUIRE(wait_until([&] { return std::fabs(rv.display_scale() - 1.25f) < 0.001f; }));
+
+    std::atomic<bool> event_done{false};
+    std::atomic<bool> render_task_done{false};
+    std::atomic<DWORD> event_thread{0};
+    std::atomic<DWORD> render_task_thread{0};
+    rv.enqueue_event([&] {
+        event_thread = GetCurrentThreadId();
+        event_done = true;
+    });
+    rv.enqueue_render([&] {
+        render_task_thread = GetCurrentThreadId();
+        render_task_done = true;
+    });
+    REQUIRE(wait_until([&] { return event_done.load() && render_task_done.load(); }));
+    REQUIRE(event_thread.load() != GetCurrentThreadId());
+    REQUIRE(event_thread.load() != render_thread.load());
+    REQUIRE(render_task_thread.load() == render_thread.load());
+
+    REQUIRE(wait_until_frame_quiet(frame_calls));
+    const int continuous_before = frame_calls.load();
+    rv.set_continuous_render(true);
+    REQUIRE(wait_until([&] { return frame_calls.load() >= continuous_before + 2; }));
+    rv.set_continuous_render(false);
+    REQUIRE(wait_until_frame_quiet(frame_calls));
+
+    rv.destroy();
+    REQUIRE(!rv.running());
+    REQUIRE(fini_calls.load() == 1);
+}
+
 void test_async()
 {
     runtime_visualizer rv;
@@ -669,7 +812,7 @@ int main(int argc, char** argv)
 {
     if (argc != 2)
     {
-        std::fprintf(stderr, "usage: reference_runtime_test <window|embedded|texture|async>\n");
+        std::fprintf(stderr, "usage: reference_runtime_test <window|embedded|texture|offscreen|async>\n");
         return 2;
     }
     const std::string mode = argv[1];
@@ -681,6 +824,8 @@ int main(int argc, char** argv)
             test_embedded();
         else if (mode == "texture")
             test_texture();
+        else if (mode == "offscreen")
+            test_offscreen();
         else if (mode == "async")
             test_async();
         else
