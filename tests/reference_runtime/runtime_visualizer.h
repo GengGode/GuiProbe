@@ -94,7 +94,7 @@ struct runtime_visualizer
     // 多次请求可合并，立即请求一帧
     void request_redraw();
 
-    // 仅窗口模式，在事件线程执行，不用于耗时工作
+    // 在事件线程执行，不用于耗时工作
     void enqueue_event(std::function<void()> func);
 
     // 投递任务并唤醒渲染线程
@@ -368,8 +368,7 @@ struct runtime_visualizer::impl_t
     {
         live.store(false);
         wake();
-        if (!texture)
-            wake_event();
+        wake_event();
     }
 
     void push(task f)
@@ -382,7 +381,7 @@ struct runtime_visualizer::impl_t
 
     void event(task f)
     {
-        if (!f || !live || texture)
+        if (!f || !live)
             return;
         events.push(std::move(f));
         wake_event();
@@ -1523,6 +1522,19 @@ struct runtime_visualizer::impl_t
 
     void pump()
     {
+        if (x == nullptr)
+        {
+            pollfd wake_fd{signal, POLLIN, 0};
+            const int n = ::poll(&wake_fd, 1, -1);
+            if (n < 0 && errno == EINTR) return;
+            require(n >= 0, "等待唤醒描述符失败");
+            if (wake_fd.revents & POLLIN)
+            {
+                std::uint64_t count;
+                while (::read(signal, &count, sizeof(count)) < 0 && errno == EINTR) {}
+            }
+            return;
+        }
         pollfd fds[] = {{ConnectionNumber(x), POLLIN, 0}, {signal, POLLIN, 0}};
         int n = ::poll(fds, 2, XPending(x) ? 0 : -1);
         if (n < 0 && errno == EINTR) return;
@@ -1582,7 +1594,6 @@ struct runtime_visualizer::impl_t
         bool bound = false, entered = false;
         try
         {
-            if (texture) create_surface();
             bind();
             bound = true;
             load_gl();
@@ -1618,9 +1629,8 @@ struct runtime_visualizer::impl_t
             retire();
         }
         if (bound) unbind();
-        if (texture) dispose();
         render_done.store(true);
-        if (!texture) wake_event();
+        wake_event();
     }
 
     void event_main() noexcept
@@ -1670,12 +1680,9 @@ struct runtime_visualizer::impl_t
                     require(fs::supported(&published_slot), "帧槽地址未对齐或不支持无锁 64 位原子操作");
                     share();
                 }
-                else make_signal();
+                make_signal();
                 live.store(true);
-                worker = std::thread([this] {
-                    if (texture) render_main();
-                    else event_main();
-                });
+                worker = std::thread([this] { event_main(); });
             }
             catch (const std::exception& e)
             {

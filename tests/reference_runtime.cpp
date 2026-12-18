@@ -619,6 +619,23 @@ void test_texture()
         REQUIRE(wait_until([&] { return motion_calls.load() >= 1 && char_calls.load() >= 1; }));
         REQUIRE(input_thread.load() == render_thread.load());
 
+        std::atomic<bool> event_done{false};
+        std::atomic<bool> render_task_done{false};
+        std::atomic<DWORD> event_thread{0};
+        std::atomic<DWORD> render_task_thread{0};
+        rv.enqueue_event([&] {
+            event_thread = GetCurrentThreadId();
+            event_done = true;
+        });
+        rv.enqueue_render([&] {
+            render_task_thread = GetCurrentThreadId();
+            render_task_done = true;
+        });
+        REQUIRE(wait_until([&] { return event_done.load() && render_task_done.load(); }));
+        REQUIRE(event_thread.load() != GetCurrentThreadId());
+        REQUIRE(event_thread.load() != render_thread.load());
+        REQUIRE(render_task_thread.load() == render_thread.load());
+
         REQUIRE(wait_until_frame_quiet(frame_calls));
         const int continuous_before = frame_calls.load();
         rv.set_continuous_render(true);
