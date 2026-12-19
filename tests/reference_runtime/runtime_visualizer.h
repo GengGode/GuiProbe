@@ -1533,17 +1533,25 @@ struct frame_store
     {
         std::atomic_ref<std::uint64_t> word(slot);
         auto old = word.load(std::memory_order_acquire);
+        // 宿主应在 destroy 前归还占用帧；这里有限等待作为宽限，避免宿主异常时退出永久挂起
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
         while (old)
         {
-            if ((old & runtime_visualizer::frame_slot::state_mask) != runtime_visualizer::frame_slot::idle)
+            if ((old & runtime_visualizer::frame_slot::state_mask) == runtime_visualizer::frame_slot::idle)
             {
-                // 异常退出时仍不能删除宿主在用的纹理，宿主必须独立完成归还
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                old = word.load(std::memory_order_acquire);
+                if (word.compare_exchange_weak(old, 0, std::memory_order_acq_rel, std::memory_order_acquire))
+                    break;
                 continue;
             }
-            if (word.compare_exchange_weak(old, 0, std::memory_order_acq_rel, std::memory_order_acquire))
-                break;
+            if (std::chrono::steady_clock::now() >= deadline)
+            {
+                // 超时仍不能删除宿主在用的纹理；放弃显式清理，随上下文销毁一并释放
+                SPDLOG_WARN("宿主未在宽限期内归还帧槽，纹理将随上下文销毁释放");
+                published = retained = nullptr;
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            old = word.load(std::memory_order_acquire);
         }
         published = retained = nullptr;
         pool.clear();
@@ -1555,13 +1563,13 @@ private:
         GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         require(fence != nullptr, "创建生产端栅栏失败");
         glFlush();
-        GLenum result;
-        do
-        {
+        // 发布前必须确认 GPU 已写完；总超时上限把「无限重试」变成明确失败，而不是永久挂起
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        GLenum result = GL_TIMEOUT_EXPIRED;
+        while (result == GL_TIMEOUT_EXPIRED && std::chrono::steady_clock::now() < deadline)
             result = glClientWaitSync(fence, 0, 5'000'000);
-        } while (result == GL_TIMEOUT_EXPIRED);
         glDeleteSync(fence);
-        require(result == GL_ALREADY_SIGNALED || result == GL_CONDITION_SATISFIED, "等待生产端栅栏失败");
+        require(result == GL_ALREADY_SIGNALED || result == GL_CONDITION_SATISFIED, "等待生产端栅栏超时或失败");
     }
 
     std::vector<std::unique_ptr<frame_image>> pool;
