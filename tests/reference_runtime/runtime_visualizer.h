@@ -1419,6 +1419,165 @@ struct platform_detail
 #endif
 };
 
+struct frame_store
+{
+    struct image
+    {
+        GLuint fbo = 0, color = 0, depth = 0;
+        int w = 0, h = 0;
+
+        // 资源池必须在上下文解绑前清空
+        ~image()
+        {
+            if (fbo)
+                glDeleteFramebuffers(1, &fbo);
+            if (depth)
+                glDeleteRenderbuffers(1, &depth);
+            if (color)
+                glDeleteTextures(1, &color);
+        }
+
+        void allocate(int x, int y)
+        {
+            w = x;
+            h = y;
+            glGenTextures(1, &color);
+            glBindTexture(GL_TEXTURE_2D, color);
+            glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            glGenRenderbuffers(1, &depth);
+            glBindRenderbuffer(GL_RENDERBUFFER, depth);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+            glBindRenderbuffer(GL_RENDERBUFFER, 0);
+            glGenFramebuffers(1, &fbo);
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+            require(fbo && color && depth && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE, "创建渲染目标失败");
+        }
+    };
+
+    frame_store() = default;
+    frame_store(const frame_store&) = delete;
+    frame_store& operator=(const frame_store&) = delete;
+
+    // 帧槽地址会交给宿主，对象析构前保持不变
+    alignas(std::atomic_ref<std::uint64_t>::required_alignment) std::uint64_t slot = 0;
+
+    static void require(bool ok, const char* message)
+    {
+        if (!ok)
+            throw std::runtime_error(message);
+    }
+
+    std::uint64_t* slot_address() { return &slot; }
+    bool slot_supported() { return runtime_visualizer::frame_slot::supported(&slot); }
+
+    // 需要渲染上下文已绑定且 GL 函数已加载
+    void query_limits(bool texture_mode)
+    {
+        GLint max_tex = 0, max_rbo = 0;
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
+        glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &max_rbo);
+        max_extent = std::min(max_tex, max_rbo);
+        if (texture_mode)
+            max_extent = std::min(max_extent, int(runtime_visualizer::frame_slot::size_mask));
+        require(max_extent > 0, "无法取得渲染目标尺寸上限");
+    }
+
+    bool fits(int w, int h) const noexcept { return w > 0 && h > 0 && w <= max_extent && h <= max_extent; }
+    int limit() const noexcept { return max_extent; }
+
+    // 前置条件：fits(w, h)；同一渲染线程且上下文已绑定
+    image& writable(int w, int h)
+    {
+        if (retained && (std::atomic_ref<std::uint64_t>(slot).load(std::memory_order_acquire) & runtime_visualizer::frame_slot::state_mask) != runtime_visualizer::frame_slot::previous)
+            retained = nullptr;
+
+        auto it = std::find_if(pool.begin(), pool.end(), [this](const auto& p) { return p.get() != published && p.get() != retained; });
+        if (it == pool.end())
+        {
+            pool.emplace_back();
+            it = pool.end() - 1;
+        }
+        if (!*it || (*it)->w != w || (*it)->h != h)
+        {
+            auto next = std::make_unique<image>();
+            next->allocate(w, h);
+            *it = std::move(next);
+        }
+        return **it;
+    }
+
+    void publish(image& next)
+    {
+        finish_writes();
+        const auto payload =
+            std::uint64_t(next.color) | (std::uint64_t(next.w) << runtime_visualizer::frame_slot::width_shift) | (std::uint64_t(next.h) << runtime_visualizer::frame_slot::height_shift);
+        std::atomic_ref<std::uint64_t> word(slot);
+        auto old = word.load(std::memory_order_acquire);
+        for (;;)
+        {
+            const auto state = old & runtime_visualizer::frame_slot::state_mask;
+            require(state != runtime_visualizer::frame_slot::state_mask, "帧槽状态非法");
+            image* keep = state == runtime_visualizer::frame_slot::current ? published : state == runtime_visualizer::frame_slot::previous ? retained : nullptr;
+            require(state == runtime_visualizer::frame_slot::idle || keep, "帧槽与纹理资源不一致");
+            const auto desired = payload | (keep ? runtime_visualizer::frame_slot::previous : runtime_visualizer::frame_slot::idle);
+            if (word.compare_exchange_weak(old, desired, std::memory_order_acq_rel, std::memory_order_acquire))
+            {
+                retained = keep;
+                published = &next;
+                return;
+            }
+            // 可能刚好发生了取得或归还，用更新后的状态重新决定保留哪一张
+        }
+    }
+
+    void retire()
+    {
+        std::atomic_ref<std::uint64_t> word(slot);
+        auto old = word.load(std::memory_order_acquire);
+        while (old)
+        {
+            if ((old & runtime_visualizer::frame_slot::state_mask) != runtime_visualizer::frame_slot::idle)
+            {
+                // 异常退出时仍不能删除宿主在用的纹理，宿主必须独立完成归还
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                old = word.load(std::memory_order_acquire);
+                continue;
+            }
+            if (word.compare_exchange_weak(old, 0, std::memory_order_acq_rel, std::memory_order_acquire))
+                break;
+        }
+        published = retained = nullptr;
+        pool.clear();
+    }
+
+private:
+    static void finish_writes()
+    {
+        GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        require(fence != nullptr, "创建生产端栅栏失败");
+        glFlush();
+        GLenum result;
+        do
+        {
+            result = glClientWaitSync(fence, 0, 5'000'000);
+        } while (result == GL_TIMEOUT_EXPIRED);
+        glDeleteSync(fence);
+        require(result == GL_ALREADY_SIGNALED || result == GL_CONDITION_SATISFIED, "等待生产端栅栏失败");
+    }
+
+    std::vector<std::unique_ptr<image>> pool;
+    image* published = nullptr;
+    image* retained = nullptr;
+    int max_extent = 0;
+};
+
 struct runtime_visualizer::impl_t
 {
     // =====================================================================
@@ -1464,7 +1623,6 @@ struct runtime_visualizer::impl_t
     std::atomic<bool> pending{ false };
     std::atomic<bool> continuous{ false };
     std::atomic<float> dpi{ 1.0f };
-    alignas(std::atomic_ref<std::uint64_t>::required_alignment) std::uint64_t published_slot = 0;
 
     // =====================================================================
     // 事件线程状态
@@ -1481,6 +1639,7 @@ struct runtime_visualizer::impl_t
     bool visible = false;
     frame_target target{};
 
+    frame_store frames;
     platform_detail platform;
 
     explicit impl_t()
@@ -1592,140 +1751,17 @@ struct runtime_visualizer::impl_t
         platform.wake_event();
     }
 
-    struct image
-    {
-        GLuint fbo = 0, color = 0, depth = 0;
-        int w = 0, h = 0;
-
-        // 资源池必须在上下文解绑前清空
-        ~image()
-        {
-            if (fbo)
-                glDeleteFramebuffers(1, &fbo);
-            if (depth)
-                glDeleteRenderbuffers(1, &depth);
-            if (color)
-                glDeleteTextures(1, &color);
-        }
-
-        void allocate(int x, int y)
-        {
-            w = x;
-            h = y;
-            glGenTextures(1, &color);
-            glBindTexture(GL_TEXTURE_2D, color);
-            glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glBindTexture(GL_TEXTURE_2D, 0);
-            glGenRenderbuffers(1, &depth);
-            glBindRenderbuffer(GL_RENDERBUFFER, depth);
-            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
-            glBindRenderbuffer(GL_RENDERBUFFER, 0);
-            glGenFramebuffers(1, &fbo);
-            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
-            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
-            require(fbo && color && depth && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE, "创建渲染目标失败");
-        }
-    };
-
-    std::vector<std::unique_ptr<image>> pool;
-    image* published = nullptr;
-    image* retained = nullptr;
-    int max_extent = 0;
-
-    image& writable()
-    {
-        if (retained && (std::atomic_ref<std::uint64_t>(published_slot).load(std::memory_order_acquire) & frame_slot::state_mask) != frame_slot::previous)
-            retained = nullptr;
-
-        auto it = std::find_if(pool.begin(), pool.end(), [this](const auto& p) { return p.get() != published && p.get() != retained; });
-        if (it == pool.end())
-        {
-            pool.emplace_back();
-            it = pool.end() - 1;
-        }
-        if (!*it || (*it)->w != width || (*it)->h != height)
-        {
-            auto next = std::make_unique<image>();
-            next->allocate(width, height);
-            *it = std::move(next);
-        }
-        return **it;
-    }
-
-    static void finish_writes()
-    {
-        GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        require(fence != nullptr, "创建生产端栅栏失败");
-        glFlush();
-        GLenum result;
-        do
-        {
-            result = glClientWaitSync(fence, 0, 5'000'000);
-        } while (result == GL_TIMEOUT_EXPIRED);
-        glDeleteSync(fence);
-        require(result == GL_ALREADY_SIGNALED || result == GL_CONDITION_SATISFIED, "等待生产端栅栏失败");
-    }
-
-    void publish(image& next)
-    {
-        finish_writes();
-        const auto payload = std::uint64_t(next.color) | (std::uint64_t(next.w) << frame_slot::width_shift) | (std::uint64_t(next.h) << frame_slot::height_shift);
-        std::atomic_ref<std::uint64_t> word(published_slot);
-        auto old = word.load(std::memory_order_acquire);
-        for (;;)
-        {
-            const auto state = old & frame_slot::state_mask;
-            require(state != frame_slot::state_mask, "帧槽状态非法");
-            image* keep = state == frame_slot::current ? published : state == frame_slot::previous ? retained : nullptr;
-            require(state == frame_slot::idle || keep, "帧槽与纹理资源不一致");
-            const auto desired = payload | (keep ? frame_slot::previous : frame_slot::idle);
-            if (word.compare_exchange_weak(old, desired, std::memory_order_acq_rel, std::memory_order_acquire))
-            {
-                retained = keep;
-                published = &next;
-                return;
-            }
-            // 可能刚好发生了取得或归还，用更新后的状态重新决定保留哪一张
-        }
-    }
-
-    void retire()
-    {
-        std::atomic_ref<std::uint64_t> word(published_slot);
-        auto old = word.load(std::memory_order_acquire);
-        while (old)
-        {
-            if ((old & frame_slot::state_mask) != frame_slot::idle)
-            {
-                // 异常退出时仍不能删除宿主在用的纹理，宿主必须独立完成归还
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                old = word.load(std::memory_order_acquire);
-                continue;
-            }
-            if (word.compare_exchange_weak(old, 0, std::memory_order_acq_rel, std::memory_order_acquire))
-                break;
-        }
-        published = retained = nullptr;
-        target = {};
-        pool.clear();
-    }
-
     void frame()
     {
         if (!visible || !cb.draw)
             return;
-        if (width > max_extent || height > max_extent)
+        if (!frames.fits(width, height))
         {
-            SPDLOG_ERROR("渲染尺寸 {}×{} 超出上限 {}", width, height, max_extent);
+            SPDLOG_ERROR("渲染尺寸 {}×{} 超出上限 {}", width, height, frames.limit());
             return;
         }
         platform.pace();
-        image& out = writable();
+        frame_store::image& out = frames.writable(width, height);
         target = { out.fbo, width, height };
         glBindFramebuffer(GL_FRAMEBUFFER, out.fbo);
         glViewport(0, 0, width, height);
@@ -1740,7 +1776,7 @@ struct runtime_visualizer::impl_t
         glBindFramebuffer(GL_FRAMEBUFFER, out.fbo);
         glDisable(GL_SCISSOR_TEST);
         if (platform.mode == surface_mode::texture)
-            publish(out);
+            frames.publish(out);
         else if (platform.mode == surface_mode::window)
         {
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
@@ -1869,7 +1905,7 @@ struct runtime_visualizer::impl_t
     {
         if (!visible || !cb.draw)
             return false;
-        return width > 0 && height > 0 && width <= max_extent && height <= max_extent;
+        return frames.fits(width, height);
     }
 
     void render_loop()
@@ -1905,13 +1941,7 @@ struct runtime_visualizer::impl_t
             platform.bind();
             bound = true;
             load_gl();
-            GLint max_tex = 0, max_rbo = 0;
-            glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
-            glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &max_rbo);
-            max_extent = std::min(max_tex, max_rbo);
-            if (platform.mode == surface_mode::texture)
-                max_extent = std::min(max_extent, int(frame_slot::size_mask));
-            require(max_extent > 0, "无法取得渲染目标尺寸上限");
+            frames.query_limits(platform.mode == surface_mode::texture);
             if (live)
             {
                 entered = true;
@@ -1947,7 +1977,8 @@ struct runtime_visualizer::impl_t
             {
                 SPDLOG_ERROR("用户资源清理回调失败");
             }
-            retire();
+            frames.retire();
+            target = {};
         }
         if (bound)
             platform.unbind();
@@ -2007,7 +2038,7 @@ struct runtime_visualizer::impl_t
             {
                 if (surface == surface_mode::texture)
                 {
-                    require(frame_slot::supported(&published_slot), "帧槽地址未对齐或不支持无锁 64 位原子操作");
+                    require(frames.slot_supported(), "帧槽地址未对齐或不支持无锁 64 位原子操作");
                     platform.share();
                 }
                 platform.make_signal();
@@ -2080,7 +2111,7 @@ inline const runtime_visualizer::frame_target& runtime_visualizer::current_targe
 }
 inline std::uint64_t* runtime_visualizer::frame_slot_address() const
 {
-    return impl->platform.mode == surface_mode::texture ? &impl->published_slot : nullptr;
+    return impl->platform.mode == surface_mode::texture ? impl->frames.slot_address() : nullptr;
 }
 
 inline void runtime_visualizer::set_parent_window(void* parent)
@@ -2121,9 +2152,7 @@ inline void runtime_visualizer::set_title(const char* title)
 }
 inline void runtime_visualizer::set_focus()
 {
-    impl->event_queue.push([this]() {
-        impl->platform.focus_window();
-    });
+    impl->event_queue.push([this]() { impl->platform.focus_window(); });
     impl->platform.wake_event();
 }
 inline void runtime_visualizer::set_cursor_shape(cursor_shape shape)
