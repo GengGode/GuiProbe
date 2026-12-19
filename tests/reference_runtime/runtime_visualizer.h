@@ -1755,6 +1755,41 @@ struct runtime_visualizer::impl_t
         return *single;
     }
 
+    // ---- mode 差异集中点（渲染线程）----
+
+    // 帧存储选择：texture 用帧池，其余用单帧 FBO
+    frame_image& acquire_frame(int w, int h)
+    {
+        return platform.mode == surface_mode::texture ? frames.writable(w, h) : single_frame(w, h);
+    }
+
+    // 帧出口：window 交换、texture 发布、offscreen 仅保留内部 FBO
+    void present(frame_image& out)
+    {
+        switch (platform.mode)
+        {
+            case surface_mode::window:
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+                glReadBuffer(GL_COLOR_ATTACHMENT0);
+                glDrawBuffer(GL_BACK);
+                glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                platform.swap();
+                break;
+            case surface_mode::texture:
+                frames.publish(out);
+                break;
+            case surface_mode::offscreen:
+                break;
+        }
+    }
+
+    // texture 的帧槽尺寸上限：渲染线程 bind 后取得 GL 上限再收紧
+    void clamp_texture_limit()
+    {
+        if (platform.mode == surface_mode::texture)
+            max_extent = std::min(max_extent, int(frame_slot::size_mask));
+    }
+
     void frame()
     {
         if (!visible || !cb.draw)
@@ -1765,7 +1800,7 @@ struct runtime_visualizer::impl_t
             return;
         }
         platform.pace();
-        frame_image& out = platform.mode == surface_mode::texture ? frames.writable(width, height) : single_frame(width, height);
+        frame_image& out = acquire_frame(width, height);
         target = { out.fbo, width, height };
         glBindFramebuffer(GL_FRAMEBUFFER, out.fbo);
         glViewport(0, 0, width, height);
@@ -1779,16 +1814,7 @@ struct runtime_visualizer::impl_t
             return;
         glBindFramebuffer(GL_FRAMEBUFFER, out.fbo);
         glDisable(GL_SCISSOR_TEST);
-        if (platform.mode == surface_mode::texture)
-            frames.publish(out);
-        else if (platform.mode == surface_mode::window)
-        {
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-            glReadBuffer(GL_COLOR_ATTACHMENT0);
-            glDrawBuffer(GL_BACK);
-            glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-            platform.swap();
-        }
+        present(out);
         if (cb.ready)
             cb.ready();
     }
@@ -1949,8 +1975,7 @@ struct runtime_visualizer::impl_t
             glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
             glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &max_rbo);
             max_extent = std::min(max_tex, max_rbo);
-            if (platform.mode == surface_mode::texture)
-                max_extent = std::min(max_extent, int(frame_slot::size_mask));
+            clamp_texture_limit();
             require(max_extent > 0, "无法取得渲染目标尺寸上限");
             if (live)
             {
@@ -2037,6 +2062,25 @@ struct runtime_visualizer::impl_t
         platform.dispose();
     }
 
+    // ---- mode 差异集中点（宿主线程，texture 专属）----
+
+    // initialize 调用线程执行：texture 需要在此读宿主当前绑定的上下文
+    void prepare_texture_host()
+    {
+        if (platform.mode != surface_mode::texture)
+            return;
+        require(frames.slot_supported(), "帧槽地址未对齐或不支持无锁 64 位原子操作");
+        platform.share();
+    }
+
+    // start 失败时清理 texture 在宿主线程已建立的共享上下文
+    void dispose_texture_host()
+    {
+        if (platform.mode != surface_mode::texture)
+            return;
+        platform.dispose();
+    }
+
     bool start(surface_mode surface, bool wait)
     {
         {
@@ -2047,11 +2091,7 @@ struct runtime_visualizer::impl_t
             platform.mode = surface;
             try
             {
-                if (surface == surface_mode::texture)
-                {
-                    require(frames.slot_supported(), "帧槽地址未对齐或不支持无锁 64 位原子操作");
-                    platform.share();
-                }
+                prepare_texture_host();
                 platform.make_signal();
                 live.store(true);
                 worker = std::thread([this] { event_main(); });
@@ -2061,8 +2101,7 @@ struct runtime_visualizer::impl_t
                 SPDLOG_ERROR("启动失败：{}", e.what());
                 live.store(false);
                 complete(false);
-                if (surface == surface_mode::texture)
-                    platform.dispose();
+                dispose_texture_host();
                 return false;
             }
         }
