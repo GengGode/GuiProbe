@@ -280,31 +280,1147 @@ inline void runtime_visualizer::frame_slot::release(std::uint64_t* p)
         std::atomic_ref<std::uint64_t>(*p).fetch_and(~state_mask, std::memory_order_release);
 }
 
+struct platform_window_state
+{
+    void* parent = nullptr;
+    int x = 0, y = 0, w = 800, h = 600;
+    bool visible = true;
+    std::string title = "OpenGL";
+    runtime_visualizer::cursor_shape cursor = runtime_visualizer::cursor_shape::arrow;
+    float scale = 1.0f;
+
+    bool shown() const { return visible && w > 0 && h > 0; }
+};
+
+struct platform_detail
+{
+    platform_window_state state;
+    runtime_visualizer::surface_mode mode = runtime_visualizer::surface_mode::window;
+    std::atomic<void*> native_handle{ nullptr };
+
+    std::function<void(int, int, bool)> on_size;
+    std::function<void(float)> on_dpi;
+    std::function<void()> on_close;
+    std::function<void()> on_stop;
+    std::function<void()> on_redraw;
+
+    std::function<void(int, int, double, double, int)> on_mouse_button;
+    std::function<void(double, double)> on_cursor_pos;
+    std::function<void(bool)> on_cursor_enter;
+    std::function<void(double, double, int)> on_scroll;
+    std::function<void(int, int, int, int)> on_key;
+    std::function<void(unsigned int)> on_char;
+    std::function<void(bool)> on_focus;
+    std::function<void(std::vector<std::string>, double, double)> on_drop;
+    std::function<void(bool)> on_cancel_input;
+
+    static void require(bool ok, const char* message)
+    {
+        if (!ok)
+            throw std::runtime_error(message);
+    }
+
+    void* native_window() const { return native_handle.load(std::memory_order_acquire); }
+
+#ifdef _WIN32
+    HANDLE signal = nullptr;
+    HWND hwnd = nullptr;
+    HDC dc = nullptr;
+    HGLRC context = nullptr;
+    PIXELFORMATDESCRIPTOR format{};
+    int pixel_format = 0;
+    std::wstring class_name;
+    bool tracking = false;
+    unsigned held = 0, surrogate = 0;
+
+    ~platform_detail()
+    {
+        if (signal)
+            CloseHandle(signal);
+    }
+
+    void make_signal()
+    {
+        signal = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        require(signal != nullptr, "创建事件线程唤醒对象失败");
+    }
+    void wake_event()
+    {
+        if (signal)
+            SetEvent(signal);
+    }
+
+    static void* proc(const char* name)
+    {
+        auto p = wglGetProcAddress(name);
+        auto n = reinterpret_cast<std::intptr_t>(p);
+        if (n >= -1 && n <= 3)
+            p = GetProcAddress(GetModuleHandleW(L"opengl32.dll"), name);
+        return reinterpret_cast<void*>(p);
+    }
+
+    static HGLRC create_gl(HDC device, HGLRC shared)
+    {
+        using create_fn = HGLRC(WINAPI*)(HDC, HGLRC, const int*);
+        auto create = reinterpret_cast<create_fn>(proc("wglCreateContextAttribsARB"));
+        if (!create)
+            return nullptr;
+        // 主版本、次版本、核心配置
+        const int attrs[] = { 0x2091, 4, 0x2092, 3, 0x9126, 1, 0 };
+        return create(device, shared, attrs);
+    }
+
+    void share()
+    {
+        HDC host = wglGetCurrentDC();
+        HGLRC gl = wglGetCurrentContext();
+        require(host && gl, "当前线程未绑定宿主 WGL 上下文");
+        pixel_format = GetPixelFormat(host);
+        require(pixel_format && DescribePixelFormat(host, pixel_format, sizeof(format), &format), "读取宿主像素格式失败");
+        context = create_gl(host, gl);
+        require(context != nullptr, "创建 WGL 共享上下文失败");
+    }
+
+    static std::wstring wide(const std::string& text)
+    {
+        if (text.empty())
+            return {};
+        int n = MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), nullptr, 0);
+        std::wstring out(n, L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), out.data(), n);
+        return out;
+    }
+
+    void create_surface(runtime_visualizer::surface_mode surface)
+    {
+        mode = surface;
+        const bool shared = mode == runtime_visualizer::surface_mode::texture;
+        const bool hidden = mode == runtime_visualizer::surface_mode::offscreen;
+        const bool off = shared || hidden;
+        auto parent = hidden ? nullptr : static_cast<HWND>(state.parent);
+        require(off || !parent || IsWindow(parent), "父窗口无效");
+        class_name = L"rv_" + std::to_wstring(reinterpret_cast<std::uintptr_t>(this));
+        WNDCLASSW wc{};
+        wc.style = CS_OWNDC;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpfnWndProc = off ? DefWindowProcW : wndproc;
+        wc.lpszClassName = class_name.c_str();
+        require(RegisterClassW(&wc) != 0, "注册窗口类失败");
+        DWORD style = WS_OVERLAPPEDWINDOW;
+        HWND owner_window = parent;
+        DWORD ex_style = WS_EX_NOPARENTNOTIFY;
+        if (shared)
+        {
+            style = WS_POPUP;
+            owner_window = HWND_MESSAGE;
+        }
+        else if (hidden)
+        {
+            style = WS_OVERLAPPEDWINDOW;
+            owner_window = nullptr;
+            ex_style |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        }
+        else if (parent != nullptr)
+        {
+            style = WS_CHILD;
+        }
+        hwnd = CreateWindowExW(ex_style, wc.lpszClassName, L"", style | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0, 0, 1, 1, owner_window, nullptr, wc.hInstance, this);
+        require(hwnd != nullptr, "创建原生窗口失败");
+        dc = GetDC(hwnd);
+        require(dc != nullptr, "获取窗口设备上下文失败");
+        if (!shared)
+        {
+            format.nSize = sizeof(format);
+            format.nVersion = 1;
+            format.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+            format.iPixelType = PFD_TYPE_RGBA;
+            format.cColorBits = 32;
+            format.cAlphaBits = 8;
+            pixel_format = ChoosePixelFormat(dc, &format);
+        }
+        require(pixel_format && SetPixelFormat(dc, pixel_format, &format), "设置像素格式失败");
+        if (shared)
+        {
+            on_size(state.w, state.h, state.shown());
+            return;
+        }
+
+        HGLRC temp = wglCreateContext(dc);
+        require(temp != nullptr, "创建临时 WGL 上下文失败");
+        if (wglMakeCurrent(dc, temp))
+        {
+            context = create_gl(dc, nullptr);
+            wglMakeCurrent(nullptr, nullptr);
+        }
+        wglDeleteContext(temp);
+        require(context != nullptr, "创建 OpenGL 4.3 核心上下文失败");
+        if (hidden)
+        {
+            on_dpi(float(GetDpiForWindow(hwnd)) / 96.0f);
+            on_size(state.w, state.h, state.shown());
+            return;
+        }
+        native_handle.store(hwnd, std::memory_order_release);
+        DragAcceptFiles(hwnd, TRUE);
+        apply_title();
+        apply_rect();
+    }
+
+    void bind()
+    {
+        require(wglMakeCurrent(dc, context) != FALSE, "绑定 WGL 上下文失败");
+        using interval_fn = BOOL(WINAPI*)(int);
+        if (native_handle.load())
+            if (auto interval = reinterpret_cast<interval_fn>(proc("wglSwapIntervalEXT")))
+                interval(0);
+    }
+    void unbind() { wglMakeCurrent(nullptr, nullptr); }
+    void swap() { require(SwapBuffers(dc) != FALSE, "窗口交换缓冲失败"); }
+
+    void dispose()
+    {
+        native_handle.store(nullptr, std::memory_order_release);
+        if (context)
+            wglDeleteContext(context);
+        context = nullptr;
+        if (hwnd && IsWindow(hwnd))
+        {
+            if (dc)
+                ReleaseDC(hwnd, dc);
+            ShowWindow(hwnd, SW_HIDE);
+            if (mode != runtime_visualizer::surface_mode::texture && GetParent(hwnd))
+                SetParent(hwnd, nullptr);
+            DestroyWindow(hwnd);
+        }
+        dc = nullptr;
+        hwnd = nullptr;
+        if (!class_name.empty())
+            UnregisterClassW(class_name.c_str(), GetModuleHandleW(nullptr));
+    }
+
+    void cursor()
+    {
+        // 系统光标资源编号按公开枚举顺序排列
+        static constexpr int ids[] = { 32512, 32513, 32515, 32649, 32646, 32645, 32644, 32643, 32642, 32648, 0 };
+        int id = ids[static_cast<unsigned>(state.cursor)];
+        SetCursor(id ? LoadCursorW(nullptr, MAKEINTRESOURCEW(id)) : nullptr);
+    }
+    void focus_window()
+    {
+        if (native_handle.load())
+            SetFocus(hwnd);
+    }
+
+    void report_size()
+    {
+        RECT r{};
+        if (!GetClientRect(hwnd, &r))
+            return;
+        on_dpi(float(GetDpiForWindow(hwnd)) / 96.0f);
+        on_size(r.right, r.bottom, state.shown() && !IsIconic(hwnd));
+    }
+
+    void apply_title()
+    {
+        if (!native_handle.load())
+            return;
+        if (!state.parent)
+            SetWindowTextW(hwnd, wide(state.title).c_str());
+    }
+
+    void apply_rect()
+    {
+        if (native_handle.load())
+            apply_position();
+        else
+            on_size(state.w, state.h, state.shown());
+    }
+
+    void apply_visible()
+    {
+        if (!native_handle.load())
+        {
+            on_size(state.w, state.h, state.shown());
+            return;
+        }
+        ShowWindow(hwnd, state.shown() ? SW_SHOWNOACTIVATE : SW_HIDE);
+        report_size();
+    }
+
+    void apply_parent()
+    {
+        if (!native_handle.load())
+            return;
+        auto parent_hwnd = static_cast<HWND>(state.parent);
+        require(!parent_hwnd || IsWindow(parent_hwnd), "切换目标父窗口无效");
+        ShowWindow(hwnd, SW_HIDE);
+        const DWORD style = (state.parent ? WS_CHILD : WS_OVERLAPPEDWINDOW) | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+        if (parent_hwnd)
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+        SetLastError(0);
+        auto old = SetParent(hwnd, parent_hwnd);
+        require(old || GetLastError() == 0, "切换父窗口失败");
+        if (!parent_hwnd)
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+        apply_title();
+        apply_position();
+    }
+
+    void apply_cursor()
+    {
+        if (!native_handle.load())
+            return;
+        if (tracking)
+            cursor();
+    }
+
+    void apply_position()
+    {
+        const DWORD style = (state.parent ? WS_CHILD : WS_OVERLAPPEDWINDOW) | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+        RECT r{ 0, 0, std::max(state.w, 1), std::max(state.h, 1) };
+        if (!state.parent)
+            AdjustWindowRectExForDpi(&r, style, FALSE, WS_EX_NOPARENTNOTIFY, GetDpiForWindow(hwnd));
+        SetWindowPos(hwnd, nullptr, state.x, state.y, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | (state.shown() ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+        report_size();
+    }
+
+    static int mods()
+    {
+        auto down = [](int v) { return (GetKeyState(v) & 0x8000) != 0; };
+        return down(VK_SHIFT) | (down(VK_CONTROL) << 1) | (down(VK_MENU) << 2) | ((down(VK_LWIN) || down(VK_RWIN)) << 3);
+    }
+
+    static int keycode(int v, int scan)
+    {
+        if ((v >= 'A' && v <= 'Z') || (v >= '0' && v <= '9') || v == ' ')
+            return v;
+        if (v >= VK_F1 && v <= VK_F24)
+            return 290 + v - VK_F1;
+        if (v >= VK_NUMPAD0 && v <= VK_NUMPAD9)
+            return 320 + v - VK_NUMPAD0;
+        bool ext = (scan & 256) != 0;
+        if (v == VK_RETURN && ext)
+            return 335;
+        if (v == VK_SHIFT)
+            return (scan & 255) == 54 ? 344 : 340;
+        if (v == VK_CONTROL)
+            return ext ? 345 : 341;
+        if (v == VK_MENU)
+            return ext ? 346 : 342;
+        static constexpr int map[][2] = { { VK_ESCAPE, 256 },   { VK_RETURN, 257 },   { VK_TAB, 258 },      { VK_BACK, 259 },      { VK_INSERT, 260 }, { VK_DELETE, 261 },  { VK_RIGHT, 262 },
+                                          { VK_LEFT, 263 },     { VK_DOWN, 264 },     { VK_UP, 265 },       { VK_PRIOR, 266 },     { VK_NEXT, 267 },   { VK_HOME, 268 },    { VK_END, 269 },
+                                          { VK_CAPITAL, 280 },  { VK_SCROLL, 281 },   { VK_NUMLOCK, 282 },  { VK_SNAPSHOT, 283 },  { VK_PAUSE, 284 },  { VK_DECIMAL, 330 }, { VK_DIVIDE, 331 },
+                                          { VK_MULTIPLY, 332 }, { VK_SUBTRACT, 333 }, { VK_ADD, 334 },      { VK_LWIN, 343 },      { VK_RWIN, 347 },   { VK_APPS, 348 },    { VK_OEM_1, 59 },
+                                          { VK_OEM_PLUS, 61 },  { VK_OEM_COMMA, 44 }, { VK_OEM_MINUS, 45 }, { VK_OEM_PERIOD, 46 }, { VK_OEM_2, 47 },   { VK_OEM_3, 96 },    { VK_OEM_4, 91 },
+                                          { VK_OEM_5, 92 },     { VK_OEM_6, 93 },     { VK_OEM_7, 39 } };
+        for (auto [vk, code] : map)
+            if (vk == v)
+                return code;
+        return -1;
+    }
+
+    void dropped(HDROP handle)
+    {
+        struct guard
+        {
+            HDROP h;
+            ~guard() { DragFinish(h); }
+        } release{ handle };
+        POINT pt{};
+        DragQueryPoint(handle, &pt);
+        std::vector<std::string> paths;
+        UINT count = DragQueryFileW(handle, 0xffffffffu, nullptr, 0);
+        for (UINT i = 0; i < count; ++i)
+        {
+            UINT n = DragQueryFileW(handle, i, nullptr, 0);
+            std::wstring path(n + 1, L'\0');
+            DragQueryFileW(handle, i, path.data(), n + 1);
+            int len = WideCharToMultiByte(CP_UTF8, 0, path.data(), n, nullptr, 0, nullptr, nullptr);
+            std::string utf8(len, '\0');
+            WideCharToMultiByte(CP_UTF8, 0, path.data(), n, utf8.data(), len, nullptr, nullptr);
+            paths.push_back(std::move(utf8));
+        }
+        on_drop(std::move(paths), pt.x, pt.y);
+    }
+
+    static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l)
+    {
+        if (msg == WM_NCCREATE)
+            SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams));
+        auto* s = reinterpret_cast<platform_detail*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+        if (s && s->hwnd)
+        {
+            try
+            {
+                return s->message(h, msg, w, l);
+            }
+            catch (...)
+            {
+                SPDLOG_ERROR("窗口消息处理失败");
+                s->on_stop();
+                return 0;
+            }
+        }
+        return DefWindowProcW(h, msg, w, l);
+    }
+
+    LRESULT message(HWND h, UINT msg, WPARAM w, LPARAM l)
+    {
+        switch (msg)
+        {
+            case WM_ERASEBKGND: return 1;
+            case WM_PAINT:
+                ValidateRect(h, nullptr);
+                on_redraw();
+                return 0;
+            case WM_CLOSE: on_close(); return 0;
+            case WM_DESTROY:
+                on_stop();
+                native_handle.store(nullptr, std::memory_order_release);
+                return 0;
+            case WM_SIZE: report_size(); return 0;
+            case WM_DPICHANGED:
+                if (!state.parent)
+                {
+                    auto r = reinterpret_cast<RECT*>(l);
+                    SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOACTIVATE | SWP_NOZORDER);
+                }
+                report_size();
+                return 0;
+            case WM_SETCURSOR:
+                if (LOWORD(l) == HTCLIENT)
+                {
+                    cursor();
+                    return TRUE;
+                }
+                break;
+            case WM_SETFOCUS: on_focus(true); return 0;
+            case WM_KILLFOCUS:
+                surrogate = held = 0;
+                if (GetCapture() == h)
+                    ReleaseCapture();
+                on_focus(false);
+                return 0;
+            case WM_MOUSEMOVE:
+                if (!tracking)
+                {
+                    TRACKMOUSEEVENT t{ sizeof(t), TME_LEAVE, h, 0 };
+                    tracking = TrackMouseEvent(&t) != FALSE;
+                    on_cursor_enter(true);
+                }
+                on_cursor_pos(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+                return 0;
+            case WM_MOUSELEAVE:
+                tracking = false;
+                on_cursor_enter(false);
+                return 0;
+            case WM_LBUTTONDOWN:
+            case WM_LBUTTONUP:
+            case WM_RBUTTONDOWN:
+            case WM_RBUTTONUP:
+            case WM_MBUTTONDOWN:
+            case WM_MBUTTONUP:
+            case WM_XBUTTONDOWN:
+            case WM_XBUTTONUP:
+                {
+                    int b = msg <= WM_LBUTTONUP ? 0 : msg <= WM_RBUTTONUP ? 1 : msg <= WM_MBUTTONUP ? 2 : (GET_XBUTTON_WPARAM(w) == XBUTTON1 ? 3 : 4);
+                    bool down = msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN;
+                    if (down)
+                    {
+                        SetFocus(h);
+                        if (!held)
+                            SetCapture(h);
+                        held |= 1u << b;
+                    }
+                    else
+                        held &= ~(1u << b);
+                    on_mouse_button(b, down, GET_X_LPARAM(l), GET_Y_LPARAM(l), mods());
+                    if (!held && GetCapture() == h)
+                        ReleaseCapture();
+                    return b >= 3 ? TRUE : 0;
+                }
+            case WM_CAPTURECHANGED:
+                if (held)
+                    on_cancel_input(false);
+                held = 0;
+                return 0;
+            case WM_MOUSEWHEEL:
+            case WM_MOUSEHWHEEL:
+                {
+                    double step = double(GET_WHEEL_DELTA_WPARAM(w)) / WHEEL_DELTA;
+                    on_scroll(msg == WM_MOUSEHWHEEL ? step : 0, msg == WM_MOUSEWHEEL ? step : 0, mods());
+                    return 0;
+                }
+            case WM_KEYDOWN:
+            case WM_SYSKEYDOWN:
+            case WM_KEYUP:
+            case WM_SYSKEYUP:
+                {
+                    int scan = (l >> 16) & 511;
+                    int a = (msg == WM_KEYUP || msg == WM_SYSKEYUP) ? 0 : (l & (1u << 30)) ? 2 : 1;
+                    on_key(keycode(int(w), scan), scan, a, mods());
+                    break;
+                }
+            case WM_CHAR:
+                {
+                    unsigned c = unsigned(w);
+                    if (c >= 0xd800 && c <= 0xdbff)
+                    {
+                        surrogate = c;
+                        return 0;
+                    }
+                    if (c >= 0xdc00 && c <= 0xdfff && surrogate)
+                        c = 0x10000 + ((surrogate - 0xd800) << 10) + c - 0xdc00;
+                    surrogate = 0;
+                    on_char(c);
+                    return 0;
+                }
+            case WM_DROPFILES: dropped(reinterpret_cast<HDROP>(w)); return 0;
+        }
+        return DefWindowProcW(h, msg, w, l);
+    }
+
+    void pump()
+    {
+        require(MsgWaitForMultipleObjectsEx(1, &signal, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) != WAIT_FAILED, "等待窗口消息失败");
+        MSG msg{};
+        for (int i = 0; i < 256 && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE); ++i)
+        {
+            if (msg.message == WM_QUIT)
+                on_stop();
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    static void dispatch_sent()
+    {
+        MSG msg{};
+        PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+    }
+
+    void wait_initialized(std::latch& latch)
+    {
+        if (IsGUIThread(FALSE))
+        {
+            while (!latch.try_wait())
+            {
+                MsgWaitForMultipleObjectsEx(0, nullptr, 10, QS_SENDMESSAGE, MWMO_INPUTAVAILABLE);
+                dispatch_sent();
+            }
+        }
+    }
+
+    void wait_worker(std::thread& worker)
+    {
+    #if defined(_MSC_VER)
+        if (IsGUIThread(FALSE))
+        {
+            HANDLE handle = worker.native_handle();
+            while (MsgWaitForMultipleObjectsEx(1, &handle, INFINITE, QS_SENDMESSAGE, MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0 + 1)
+                dispatch_sent();
+        }
+    #else
+        (void)worker;
+    #endif
+    }
+
+    void pace()
+    {
+        if (FAILED(DwmFlush()))
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+
+#else
+    Display* x = nullptr;
+    Display* gl = nullptr;
+    GLXContext context = nullptr;
+    GLXFBConfig config_id = nullptr;
+    GLXDrawable drawable = 0;
+    Window win = 0;
+    Colormap cmap = 0;
+    XIM im = nullptr;
+    XIC ic = nullptr;
+    int signal = -1, screen = 0;
+    bool mapped = false;
+    bool swap_sync = false;
+    int client_w = 0, client_h = 0;
+    std::array<bool, 256> pressed{};
+    Atom wm_delete = 0, wm_protocols = 0;
+    struct drag_state
+    {
+        Atom enter, position, status, drop, finished, selection, uri, copy, property;
+        Window source = 0;
+        int x = 0, y = 0;
+    } drag{};
+
+    ~platform_detail()
+    {
+        if (signal >= 0)
+            ::close(signal);
+    }
+
+    void make_signal()
+    {
+        signal = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+        require(signal >= 0, "创建事件线程唤醒描述符失败");
+    }
+    void wake_event()
+    {
+        if (signal < 0)
+            return;
+        std::uint64_t one = 1;
+        while (::write(signal, &one, sizeof(one)) < 0 && errno == EINTR) {}
+    }
+
+    static void* proc(const char* name) { return reinterpret_cast<void*>(glXGetProcAddressARB(reinterpret_cast<const GLubyte*>(name))); }
+    bool extension(std::string_view name)
+    {
+        const char* ext = glXQueryExtensionsString(gl, screen);
+        if (!ext)
+            return false;
+        return (" " + std::string(ext) + " ").find(" " + std::string(name) + " ") != std::string::npos;
+    }
+
+    void create_gl(GLXContext shared)
+    {
+        using fn = GLXContext (*)(Display*, GLXFBConfig, GLXContext, Bool, const int*);
+        auto create = reinterpret_cast<fn>(proc("glXCreateContextAttribsARB"));
+        require(create && extension("GLX_ARB_create_context") && extension("GLX_ARB_create_context_profile"), "缺少 GLX 核心上下文扩展");
+        const int attrs[] = { 0x2091, 4, 0x2092, 3, 0x9126, 1, None };
+        context = create(gl, config_id, shared, True, attrs);
+        require(context != nullptr, "创建 OpenGL 4.3 核心上下文失败");
+    }
+
+    void share()
+    {
+        gl = glXGetCurrentDisplay();
+        auto host = glXGetCurrentContext();
+        require(gl && host, "当前线程未绑定宿主 GLX 上下文");
+        int id = 0;
+        require(glXQueryContext(gl, host, GLX_SCREEN, &screen) == Success && glXQueryContext(gl, host, GLX_FBCONFIG_ID, &id) == Success && id > 0, "读取宿主 GLX 配置失败");
+        int count = 0;
+        auto list = glXGetFBConfigs(gl, screen, &count);
+        for (int i = 0; list && i < count; ++i)
+        {
+            int number = 0, types = 0;
+            glXGetFBConfigAttrib(gl, list[i], GLX_FBCONFIG_ID, &number);
+            glXGetFBConfigAttrib(gl, list[i], GLX_DRAWABLE_TYPE, &types);
+            if (number == id && (types & GLX_PBUFFER_BIT))
+                config_id = list[i];
+        }
+        if (list)
+            XFree(list);
+        require(config_id != nullptr, "宿主 GLX 配置不支持离屏缓冲");
+        create_gl(host);
+    }
+
+    Atom atom(const char* name) { return XInternAtom(x, name, False); }
+    Window parent_id() const { return state.parent ? static_cast<Window>(reinterpret_cast<std::uintptr_t>(state.parent)) : RootWindow(x, screen); }
+
+    void create_surface(runtime_visualizer::surface_mode surface)
+    {
+        mode = surface;
+        const bool hidden = mode == runtime_visualizer::surface_mode::offscreen;
+        if (mode == runtime_visualizer::surface_mode::texture)
+        {
+            const int attrs[] = { GLX_PBUFFER_WIDTH, 1, GLX_PBUFFER_HEIGHT, 1, None };
+            drawable = glXCreatePbuffer(gl, config_id, attrs);
+            require(drawable != 0, "创建离屏缓冲失败");
+            on_size(state.w, state.h, state.shown());
+            return;
+        }
+        x = XOpenDisplay(nullptr);
+        require(x != nullptr, "打开事件连接失败");
+        screen = DefaultScreen(x);
+        gl = XOpenDisplay(DisplayString(x));
+        require(gl != nullptr, "打开渲染连接失败");
+        const int attrs[] = { GLX_X_RENDERABLE,
+                              True,
+                              GLX_DRAWABLE_TYPE,
+                              GLX_WINDOW_BIT,
+                              GLX_RENDER_TYPE,
+                              GLX_RGBA_BIT,
+                              GLX_DOUBLEBUFFER,
+                              True,
+                              GLX_RED_SIZE,
+                              8,
+                              GLX_GREEN_SIZE,
+                              8,
+                              GLX_BLUE_SIZE,
+                              8,
+                              GLX_SAMPLE_BUFFERS,
+                              0,
+                              None };
+        int count = 0;
+        auto list = glXChooseFBConfig(gl, screen, attrs, &count);
+        if (list && count)
+            config_id = list[0];
+        if (list)
+            XFree(list);
+        require(config_id != nullptr, "没有可用的 GLX 窗口配置");
+        create_gl(nullptr);
+        auto vi = glXGetVisualFromFBConfig(gl, config_id);
+        require(vi != nullptr, "找不到 GLX 窗口视觉格式");
+        XVisualInfo query{};
+        query.visualid = vi->visualid;
+        XFree(vi);
+        vi = XGetVisualInfo(x, VisualIDMask, &query, &count);
+        require(vi != nullptr, "事件连接无法匹配窗口视觉格式");
+        cmap = XCreateColormap(x, RootWindow(x, screen), vi->visual, AllocNone);
+        XSetWindowAttributes a{};
+        a.colormap = cmap;
+        a.border_pixel = 0;
+        a.event_mask =
+            hidden
+                ? 0
+                : (ExposureMask | StructureNotifyMask | FocusChangeMask | PointerMotionMask | ButtonPressMask | ButtonReleaseMask | KeyPressMask | KeyReleaseMask | EnterWindowMask | LeaveWindowMask);
+        win = XCreateWindow(x, hidden ? RootWindow(x, screen) : parent_id(), hidden ? 0 : state.x, hidden ? 0 : state.y, std::max(state.w, 1), std::max(state.h, 1), 0, vi->depth, InputOutput,
+                            vi->visual, CWColormap | CWBorderPixel | CWEventMask, &a);
+        XFree(vi);
+        require(win != 0, "创建 X11 窗口失败");
+        drawable = win;
+        if (auto value = XGetDefault(x, "Xft", "dpi"))
+        {
+            double scale = std::strtod(value, nullptr) / 96.0;
+            if (scale > 0 && std::isfinite(scale))
+                on_dpi(float(scale));
+        }
+        if (hidden)
+        {
+            XSync(x, False);
+            on_size(state.w, state.h, state.shown());
+            return;
+        }
+        wm_delete = atom("WM_DELETE_WINDOW");
+        wm_protocols = atom("WM_PROTOCOLS");
+        XSetWMProtocols(x, win, &wm_delete, 1);
+        drag = { atom("XdndEnter"),     atom("XdndPosition"),  atom("XdndStatus"),     atom("XdndDrop"), atom("XdndFinished"),
+                 atom("XdndSelection"), atom("text/uri-list"), atom("XdndActionCopy"), atom("_RV_DROP") };
+        unsigned long version = 5;
+        XChangeProperty(x, win, atom("XdndAware"), XA_ATOM, 32, PropModeReplace, reinterpret_cast<unsigned char*>(&version), 1);
+        Bool detectable = False;
+        XkbSetDetectableAutoRepeat(x, True, &detectable);
+        im = XOpenIM(x, nullptr, nullptr, nullptr);
+        if (im)
+            ic = XCreateIC(im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing, XNClientWindow, win, XNFocusWindow, win, nullptr);
+        native_handle.store(reinterpret_cast<void*>(std::uintptr_t(win)), std::memory_order_release);
+        apply_title();
+        apply_cursor();
+        apply_rect();
+        XSync(x, False);
+    }
+
+    void bind()
+    {
+        require(glXMakeContextCurrent(gl, drawable, drawable, context) == True, "绑定 GLX 上下文失败");
+        if (!native_handle.load())
+            return;
+        using ext_fn = void (*)(Display*, GLXDrawable, int);
+        using mesa_fn = int (*)(unsigned);
+        using sgi_fn = int (*)(int);
+        auto ext = reinterpret_cast<ext_fn>(proc("glXSwapIntervalEXT"));
+        auto mesa = reinterpret_cast<mesa_fn>(proc("glXSwapIntervalMESA"));
+        auto sgi = reinterpret_cast<sgi_fn>(proc("glXSwapIntervalSGI"));
+        if (extension("GLX_EXT_swap_control") && ext)
+        {
+            ext(gl, drawable, 1);
+            swap_sync = true;
+        }
+        else if (extension("GLX_MESA_swap_control") && mesa && mesa(1) == 0)
+        {
+            swap_sync = true;
+        }
+        else if (extension("GLX_SGI_swap_control") && sgi && sgi(1) == 0)
+        {
+            swap_sync = true;
+        }
+        else
+        {
+            SPDLOG_WARN("无法设置 GLX 交换间隔，退回固定休眠限速");
+        }
+    }
+    void unbind() { glXMakeContextCurrent(gl, None, None, nullptr); }
+    void swap() { glXSwapBuffers(gl, drawable); }
+
+    void dispose()
+    {
+        native_handle.store(nullptr, std::memory_order_release);
+        if (gl && context)
+            glXDestroyContext(gl, context);
+        if (gl && mode == runtime_visualizer::surface_mode::texture && drawable)
+            glXDestroyPbuffer(gl, drawable);
+        if (gl && mode != runtime_visualizer::surface_mode::texture)
+            XCloseDisplay(gl);
+        if (ic)
+            XDestroyIC(ic);
+        if (im)
+            XCloseIM(im);
+        if (x && win)
+            XDestroyWindow(x, win);
+        if (x && cmap)
+            XFreeColormap(x, cmap);
+        if (x)
+            XCloseDisplay(x);
+        context = nullptr;
+        gl = x = nullptr;
+        drawable = win = 0;
+        ic = nullptr;
+        im = nullptr;
+    }
+
+    void focus_window()
+    {
+        if (native_handle.load() && mapped)
+        {
+            XSetInputFocus(x, win, RevertToParent, CurrentTime);
+            XFlush(x);
+        }
+    }
+    void report_size() { on_size(client_w, client_h, mapped && state.shown()); }
+    void apply_title()
+    {
+        if (!native_handle.load())
+            return;
+        XChangeProperty(x, win, atom("_NET_WM_NAME"), atom("UTF8_STRING"), 8, PropModeReplace, reinterpret_cast<const unsigned char*>(state.title.data()), int(state.title.size()));
+        XFlush(x);
+    }
+
+    void apply_rect()
+    {
+        if (native_handle.load())
+            apply_geometry(true);
+        else
+            on_size(state.w, state.h, state.shown());
+    }
+
+    void apply_visible()
+    {
+        if (native_handle.load())
+            apply_geometry(false);
+        else
+            on_size(state.w, state.h, state.shown());
+    }
+
+    void apply_parent()
+    {
+        if (!native_handle.load())
+            return;
+        XUnmapWindow(x, win);
+        mapped = false;
+        XReparentWindow(x, win, parent_id(), state.x, state.y);
+        apply_geometry(true);
+    }
+
+    void apply_cursor()
+    {
+        if (!native_handle.load())
+            return;
+        static constexpr unsigned shapes[] = {
+            XC_left_ptr, XC_xterm, XC_crosshair, XC_hand2, XC_fleur, XC_sb_v_double_arrow, XC_sb_h_double_arrow, XC_top_right_corner, XC_top_left_corner, XC_X_cursor
+        };
+        Cursor c;
+        if (state.cursor == runtime_visualizer::cursor_shape::hidden)
+        {
+            char bit = 0;
+            XColor black{};
+            auto mask = XCreateBitmapFromData(x, win, &bit, 1, 1);
+            c = XCreatePixmapCursor(x, mask, mask, &black, &black, 0, 0);
+            XFreePixmap(x, mask);
+        }
+        else
+            c = XCreateFontCursor(x, shapes[static_cast<unsigned>(state.cursor)]);
+        XDefineCursor(x, win, c);
+        XFreeCursor(x, c);
+        XFlush(x);
+    }
+
+    void apply_geometry(bool update_extent)
+    {
+        if (update_extent)
+        {
+            client_w = std::max(1, state.w);
+            client_h = std::max(1, state.h);
+            XMoveResizeWindow(x, win, state.x, state.y, client_w, client_h);
+        }
+        if (state.shown())
+            XMapWindow(x, win);
+        else
+            XUnmapWindow(x, win);
+        report_size();
+        XFlush(x);
+    }
+
+    static int mods(unsigned mask) { return ((mask & ShiftMask) ? 1 : 0) | ((mask & ControlMask) ? 2 : 0) | ((mask & Mod1Mask) ? 4 : 0) | ((mask & Mod4Mask) ? 8 : 0); }
+    static int keycode(KeySym k)
+    {
+        if (k >= XK_a && k <= XK_z)
+            return int(k - XK_a) + 'A';
+        if (k >= 32 && k <= 126)
+            return int(k);
+        if (k >= XK_F1 && k <= XK_F25)
+            return 290 + int(k - XK_F1);
+        if (k >= XK_KP_0 && k <= XK_KP_9)
+            return 320 + int(k - XK_KP_0);
+        static constexpr int map[][2] = { { XK_Escape, 256 },   { XK_Return, 257 },     { XK_Tab, 258 },       { XK_BackSpace, 259 },   { XK_Insert, 260 },      { XK_Delete, 261 },
+                                          { XK_Right, 262 },    { XK_Left, 263 },       { XK_Down, 264 },      { XK_Up, 265 },          { XK_Page_Up, 266 },     { XK_Page_Down, 267 },
+                                          { XK_Home, 268 },     { XK_End, 269 },        { XK_Caps_Lock, 280 }, { XK_Scroll_Lock, 281 }, { XK_Num_Lock, 282 },    { XK_Print, 283 },
+                                          { XK_Pause, 284 },    { XK_KP_Decimal, 330 }, { XK_KP_Divide, 331 }, { XK_KP_Multiply, 332 }, { XK_KP_Subtract, 333 }, { XK_KP_Add, 334 },
+                                          { XK_KP_Enter, 335 }, { XK_KP_Equal, 336 },   { XK_Shift_L, 340 },   { XK_Control_L, 341 },   { XK_Alt_L, 342 },       { XK_Super_L, 343 },
+                                          { XK_Shift_R, 344 },  { XK_Control_R, 345 },  { XK_Alt_R, 346 },     { XK_Super_R, 347 },     { XK_Menu, 348 } };
+        for (auto [sym, code] : map)
+            if (k == KeySym(sym))
+                return code;
+        return -1;
+    }
+
+    void characters(XKeyEvent& e)
+    {
+        std::string text(64, '\0');
+        int n;
+        if (ic)
+        {
+            Status status;
+            KeySym sym;
+            n = Xutf8LookupString(ic, &e, text.data(), int(text.size()), &sym, &status);
+            if (status == XBufferOverflow)
+            {
+                text.resize(n);
+                n = Xutf8LookupString(ic, &e, text.data(), int(text.size()), &sym, &status);
+            }
+            if (status != XLookupChars && status != XLookupBoth)
+                return;
+        }
+        else
+            n = XLookupString(&e, text.data(), int(text.size()), nullptr, nullptr);
+        for (int i = 0; i < n;)
+        {
+            unsigned c = static_cast<unsigned char>(text[i++]);
+            if (!ic || c < 128)
+            {
+                on_char(c);
+                continue;
+            }
+            if (c < 0xc2 || c > 0xf4)
+                continue;
+            int extra = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
+            if (i + extra > n)
+                break;
+            c &= 0x7f >> (extra + 1);
+            while (extra--)
+                c = (c << 6) | (text[i++] & 63);
+            on_char(c);
+        }
+    }
+
+    void reply(Atom type, bool ok)
+    {
+        if (!drag.source)
+            return;
+        XEvent out{};
+        auto& m = out.xclient;
+        m.type = ClientMessage;
+        m.window = drag.source;
+        m.message_type = type;
+        m.format = 32;
+        m.data.l[0] = long(win);
+        m.data.l[1] = ok ? 1 : 0;
+        m.data.l[type == drag.status ? 4 : 2] = ok ? long(drag.copy) : 0;
+        XSendEvent(x, drag.source, False, NoEventMask, &out);
+        XFlush(x);
+    }
+
+    void client_message(const XClientMessageEvent& m)
+    {
+        auto* data = m.data.l;
+        if (m.message_type == wm_protocols && Atom(data[0]) == wm_delete)
+            on_close();
+        else if (m.message_type == drag.enter)
+            drag.source = Window(data[0]);
+        else if (m.message_type == drag.position && Window(data[0]) == drag.source)
+        {
+            Window child;
+            XTranslateCoordinates(x, RootWindow(x, screen), win, std::int16_t(data[2] >> 16), std::int16_t(data[2]), &drag.x, &drag.y, &child);
+            reply(drag.status, true);
+        }
+        else if (m.message_type == drag.drop && Window(data[0]) == drag.source)
+        {
+            XConvertSelection(x, drag.selection, drag.uri, drag.property, win, Time(data[2]));
+            XFlush(x);
+        }
+    }
+
+    void selection(const XSelectionEvent& e)
+    {
+        if (e.selection != drag.selection)
+            return;
+        unsigned char* bytes = nullptr;
+        unsigned long n = 0, left = 0;
+        int format = 0;
+        Atom type = None;
+        std::vector<std::string> paths;
+        if (e.property == drag.property && XGetWindowProperty(x, win, e.property, 0, 262144, True, drag.uri, &type, &format, &n, &left, &bytes) == Success && bytes && !left && type == drag.uri &&
+            format == 8)
+        {
+            std::string_view lines(reinterpret_cast<char*>(bytes), n);
+            constexpr std::string_view hex = "0123456789ABCDEF";
+            while (!lines.empty())
+            {
+                auto end = lines.find_first_of("\r\n");
+                auto line = lines.substr(0, end);
+                lines.remove_prefix(end == lines.npos ? lines.size() : end + 1);
+                if (line.starts_with("file://localhost/"))
+                    line.remove_prefix(16);
+                else if (line.starts_with("file:///"))
+                    line.remove_prefix(7);
+                else
+                    continue;
+                std::string path;
+                for (std::size_t i = 0; i < line.size(); ++i)
+                {
+                    if (line[i] == '%' && i + 2 < line.size())
+                    {
+                        auto digit = [&](char c) { return hex.find(c >= 'a' && c <= 'f' ? char(c - 32) : c); };
+                        auto a = digit(line[i + 1]), b = digit(line[i + 2]);
+                        if (a < 16 && b < 16)
+                        {
+                            path.push_back(char(a * 16 + b));
+                            i += 2;
+                            continue;
+                        }
+                    }
+                    path.push_back(line[i]);
+                }
+                if (path.find('\0') == path.npos)
+                    paths.push_back(std::move(path));
+            }
+        }
+        if (bytes)
+            XFree(bytes);
+        reply(drag.finished, !paths.empty());
+        drag.source = 0;
+        if (!paths.empty())
+            on_drop(std::move(paths), drag.x, drag.y);
+    }
+
+    void message(XEvent& e)
+    {
+        switch (e.type)
+        {
+            case ClientMessage: client_message(e.xclient); break;
+            case SelectionNotify: selection(e.xselection); break;
+            case DestroyNotify:
+                on_stop();
+                native_handle.store(nullptr, std::memory_order_release);
+                win = 0;
+                break;
+            case Expose: on_redraw(); break;
+            case ConfigureNotify:
+                client_w = e.xconfigure.width;
+                client_h = e.xconfigure.height;
+                report_size();
+                break;
+            case MapNotify:
+            case UnmapNotify:
+                mapped = e.type == MapNotify;
+                report_size();
+                break;
+            case FocusIn:
+            case FocusOut:
+                if (ic)
+                {
+                    if (e.type == FocusIn)
+                        XSetICFocus(ic);
+                    else
+                        XUnsetICFocus(ic);
+                }
+                if (e.type == FocusOut)
+                    pressed.fill(false);
+                on_focus(e.type == FocusIn);
+                break;
+            case EnterNotify:
+            case LeaveNotify: on_cursor_enter(e.type == EnterNotify); break;
+            case MotionNotify: on_cursor_pos(e.xmotion.x, e.xmotion.y); break;
+            case ButtonPress:
+            case ButtonRelease:
+                {
+                    auto& m = e.xbutton;
+                    int b = int(m.button), flags = mods(m.state);
+                    bool down = e.type == ButtonPress;
+                    if (b >= 4 && b <= 7)
+                    {
+                        if (down)
+                            on_scroll((b == 7) - (b == 6), (b == 4) - (b == 5), flags);
+                        break;
+                    }
+                    if (down)
+                        focus_window();
+                    on_mouse_button(b == 1 ? 0 : b == 2 ? 2 : b == 3 ? 1 : b - 5, down, m.x, m.y, flags);
+                    break;
+                }
+            case KeyPress:
+            case KeyRelease:
+                {
+                    auto& k = e.xkey;
+                    bool down = e.type == KeyPress;
+                    unsigned scan = k.keycode & 255;
+                    int action = !down ? 0 : pressed[scan] ? 2 : 1;
+                    pressed[scan] = down;
+                    on_key(keycode(XLookupKeysym(&k, 0)), int(scan), action, mods(k.state));
+                    if (down)
+                        characters(k);
+                    break;
+                }
+        }
+    }
+
+    void pump()
+    {
+        if (x == nullptr)
+        {
+            pollfd wake_fd{ signal, POLLIN, 0 };
+            const int n = ::poll(&wake_fd, 1, -1);
+            if (n < 0 && errno == EINTR)
+                return;
+            require(n >= 0, "等待唤醒描述符失败");
+            if (wake_fd.revents & POLLIN)
+            {
+                std::uint64_t count;
+                while (::read(signal, &count, sizeof(count)) < 0 && errno == EINTR) {}
+            }
+            return;
+        }
+        pollfd fds[] = { { ConnectionNumber(x), POLLIN, 0 }, { signal, POLLIN, 0 } };
+        int n = ::poll(fds, 2, XPending(x) ? 0 : -1);
+        if (n < 0 && errno == EINTR)
+            return;
+        require(n >= 0 && !(fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)), "X11 连接失效");
+        if (fds[1].revents & POLLIN)
+        {
+            std::uint64_t count;
+            while (::read(signal, &count, sizeof(count)) < 0 && errno == EINTR) {}
+        }
+        for (int i = 0; i < 256 && win && XPending(x); ++i)
+        {
+            XEvent e{};
+            XNextEvent(x, &e);
+            if (!XFilterEvent(&e, None))
+                message(e);
+        }
+    }
+    void wait_initialized(std::latch&) {}
+    void wait_worker(std::thread&) {}
+    void pace()
+    {
+        if (!swap_sync)
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+
+#endif
+};
+
 struct runtime_visualizer::impl_t
 {
-    // =====================================================================
-    // 配置
-    // =====================================================================
-    struct config
-    {
-        void* parent = nullptr;
-        int x = 0, y = 0, w = 800, h = 600;
-        bool visible = true;
-        std::string title = "OpenGL";
-        cursor_shape cursor = cursor_shape::arrow;
-        float scale = 1.0f;
-        bool shown() const { return visible && w > 0 && h > 0; }
-    } cfg;
-    surface_mode mode = surface_mode::window;
-    enum class change
-    {
-        parent,
-        rect,
-        visible,
-        title,
-        cursor
-    };
-
     // =====================================================================
     // 线程与生命周期
     // =====================================================================
@@ -347,7 +1463,6 @@ struct runtime_visualizer::impl_t
     // =====================================================================
     std::atomic<bool> pending{ false };
     std::atomic<bool> continuous{ false };
-    std::atomic<void*> native{ nullptr };
     std::atomic<float> dpi{ 1.0f };
     alignas(std::atomic_ref<std::uint64_t>::required_alignment) std::uint64_t published_slot = 0;
 
@@ -365,6 +1480,32 @@ struct runtime_visualizer::impl_t
     int width = 0, height = 0;
     bool visible = false;
     frame_target target{};
+
+    platform_detail platform;
+
+    explicit impl_t()
+    {
+        platform.on_size = [this](int width, int height, bool show) { update_size(width, height, show); };
+        platform.on_dpi = [this](float value) { dpi.store(value, std::memory_order_release); };
+        platform.on_close = [this] { close_request(); };
+        platform.on_stop = [this] { stop(); };
+        platform.on_redraw = [this] { wake(); };
+        platform.on_mouse_button = [this](int button, int action, double x, double y, int mods) { post_mouse_button(button, action, x, y, mods); };
+        platform.on_cursor_pos = [this](double x, double y) { post_cursor_pos(x, y); };
+        platform.on_cursor_enter = [this](bool entered) { post_cursor_enter(entered); };
+        platform.on_scroll = [this](double dx, double dy, int mods) { post_scroll(dx, dy, mods); };
+        platform.on_key = [this](int key, int scan, int action, int mods) { post_key(key, scan, action, mods); };
+        platform.on_char = [this](unsigned int codepoint) { post_char(codepoint); };
+        platform.on_focus = [this](bool focused) { post_focus(focused); };
+        platform.on_drop = [this](std::vector<std::string> paths, double x, double y) { files(std::move(paths), x, y); };
+        platform.on_cancel_input = [this](bool keyboard) {
+            event_queue.push([this, keyboard] {
+                cancel_input(keyboard);
+                wake();
+            });
+            platform.wake_event();
+        };
+    }
 
     static void require(bool ok, const char* message)
     {
@@ -391,7 +1532,7 @@ struct runtime_visualizer::impl_t
     {
         live.store(false);
         wake();
-        wake_event();
+        platform.wake_event();
     }
 
     // 事件线程投递尺寸/可见性事件，渲染线程应用
@@ -411,7 +1552,7 @@ struct runtime_visualizer::impl_t
 
     void close_request()
     {
-        if (cfg.parent || closing)
+        if (platform.state.parent || closing)
             return;
         closing = true;
         if (cb.close && !cb.close())
@@ -420,17 +1561,6 @@ struct runtime_visualizer::impl_t
             return;
         }
         stop();
-    }
-
-    void apply_window(change what)
-    {
-        if (mode == surface_mode::window)
-        {
-            apply_native(what);
-            return;
-        }
-        if (what == change::rect || what == change::visible)
-            update_size(cfg.w, cfg.h, cfg.shown());
     }
 
     void cancel_input(bool keyboard)
@@ -459,7 +1589,7 @@ struct runtime_visualizer::impl_t
             }
             wake();
         });
-        wake_event();
+        platform.wake_event();
     }
 
     struct image
@@ -594,15 +1724,7 @@ struct runtime_visualizer::impl_t
             SPDLOG_ERROR("渲染尺寸 {}×{} 超出上限 {}", width, height, max_extent);
             return;
         }
-        // 帧节奏优先使用平台的呈现同步：Windows 用 DwmFlush，Linux 窗口模式用
-        // 交换缓冲的垂直同步；Linux 纹理/离屏模式两者都没有时退回固定休眠。
-#ifdef _WIN32
-        if (FAILED(DwmFlush()))
-            std::this_thread::sleep_for(std::chrono::milliseconds(16));
-#else
-        if (!swap_sync)
-            std::this_thread::sleep_for(std::chrono::milliseconds(16));
-#endif
+        platform.pace();
         image& out = writable();
         target = { out.fbo, width, height };
         glBindFramebuffer(GL_FRAMEBUFFER, out.fbo);
@@ -617,1033 +1739,19 @@ struct runtime_visualizer::impl_t
             return;
         glBindFramebuffer(GL_FRAMEBUFFER, out.fbo);
         glDisable(GL_SCISSOR_TEST);
-        if (mode == surface_mode::texture)
+        if (platform.mode == surface_mode::texture)
             publish(out);
-        else if (mode == surface_mode::window)
+        else if (platform.mode == surface_mode::window)
         {
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
             glReadBuffer(GL_COLOR_ATTACHMENT0);
             glDrawBuffer(GL_BACK);
             glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-            swap();
+            platform.swap();
         }
         if (cb.ready)
             cb.ready();
     }
-
-#ifdef _WIN32
-    HANDLE signal = nullptr;
-    HWND hwnd = nullptr;
-    HDC dc = nullptr;
-    HGLRC context = nullptr;
-    PIXELFORMATDESCRIPTOR format{};
-    int pixel_format = 0;
-    std::wstring class_name;
-    bool tracking = false;
-    unsigned held = 0, surrogate = 0;
-
-    ~impl_t()
-    {
-        if (signal)
-            CloseHandle(signal);
-    }
-
-    void make_signal()
-    {
-        signal = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        require(signal != nullptr, "创建事件线程唤醒对象失败");
-    }
-    void wake_event()
-    {
-        if (signal)
-            SetEvent(signal);
-    }
-
-    static void* proc(const char* name)
-    {
-        auto p = wglGetProcAddress(name);
-        auto n = reinterpret_cast<std::intptr_t>(p);
-        if (n >= -1 && n <= 3)
-            p = GetProcAddress(GetModuleHandleW(L"opengl32.dll"), name);
-        return reinterpret_cast<void*>(p);
-    }
-
-    static HGLRC create_gl(HDC device, HGLRC shared)
-    {
-        using create_fn = HGLRC(WINAPI*)(HDC, HGLRC, const int*);
-        auto create = reinterpret_cast<create_fn>(proc("wglCreateContextAttribsARB"));
-        if (!create)
-            return nullptr;
-        // 主版本、次版本、核心配置
-        const int attrs[] = { 0x2091, 4, 0x2092, 3, 0x9126, 1, 0 };
-        return create(device, shared, attrs);
-    }
-
-    void share()
-    {
-        HDC host = wglGetCurrentDC();
-        HGLRC gl = wglGetCurrentContext();
-        require(host && gl, "当前线程未绑定宿主 WGL 上下文");
-        pixel_format = GetPixelFormat(host);
-        require(pixel_format && DescribePixelFormat(host, pixel_format, sizeof(format), &format), "读取宿主像素格式失败");
-        context = create_gl(host, gl);
-        require(context != nullptr, "创建 WGL 共享上下文失败");
-    }
-
-    static std::wstring wide(const std::string& text)
-    {
-        if (text.empty())
-            return {};
-        int n = MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), nullptr, 0);
-        std::wstring out(n, L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), out.data(), n);
-        return out;
-    }
-
-    void create_surface()
-    {
-        const bool shared = mode == surface_mode::texture;
-        const bool hidden = mode == surface_mode::offscreen;
-        const bool off = shared || hidden;
-        auto parent = hidden ? nullptr : static_cast<HWND>(cfg.parent);
-        require(off || !parent || IsWindow(parent), "父窗口无效");
-        class_name = L"rv_" + std::to_wstring(reinterpret_cast<std::uintptr_t>(this));
-        WNDCLASSW wc{};
-        wc.style = CS_OWNDC;
-        wc.hInstance = GetModuleHandleW(nullptr);
-        wc.lpfnWndProc = off ? DefWindowProcW : wndproc;
-        wc.lpszClassName = class_name.c_str();
-        require(RegisterClassW(&wc) != 0, "注册窗口类失败");
-        DWORD style = WS_OVERLAPPEDWINDOW;
-        HWND owner = parent;
-        DWORD ex_style = WS_EX_NOPARENTNOTIFY;
-        if (shared)
-        {
-            style = WS_POPUP;
-            owner = HWND_MESSAGE;
-        }
-        else if (hidden)
-        {
-            style = WS_OVERLAPPEDWINDOW;
-            owner = nullptr;
-            ex_style |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
-        }
-        else if (parent != nullptr)
-        {
-            style = WS_CHILD;
-        }
-        hwnd = CreateWindowExW(ex_style, wc.lpszClassName, L"", style | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0, 0, 1, 1, owner, nullptr, wc.hInstance, this);
-        require(hwnd != nullptr, "创建原生窗口失败");
-        dc = GetDC(hwnd);
-        require(dc != nullptr, "获取窗口设备上下文失败");
-        if (!shared)
-        {
-            format.nSize = sizeof(format);
-            format.nVersion = 1;
-            format.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
-            format.iPixelType = PFD_TYPE_RGBA;
-            format.cColorBits = 32;
-            format.cAlphaBits = 8;
-            pixel_format = ChoosePixelFormat(dc, &format);
-        }
-        require(pixel_format && SetPixelFormat(dc, pixel_format, &format), "设置像素格式失败");
-        if (shared)
-        {
-            update_size(cfg.w, cfg.h, cfg.shown());
-            return;
-        }
-
-        HGLRC temp = wglCreateContext(dc);
-        require(temp != nullptr, "创建临时 WGL 上下文失败");
-        if (wglMakeCurrent(dc, temp))
-        {
-            context = create_gl(dc, nullptr);
-            wglMakeCurrent(nullptr, nullptr);
-        }
-        wglDeleteContext(temp);
-        require(context != nullptr, "创建 OpenGL 4.3 核心上下文失败");
-        if (hidden)
-        {
-            dpi.store(float(GetDpiForWindow(hwnd)) / 96.0f, std::memory_order_release);
-            update_size(cfg.w, cfg.h, cfg.shown());
-            return;
-        }
-        native.store(hwnd);
-        DragAcceptFiles(hwnd, TRUE);
-        apply_window(change::title);
-        apply_window(change::rect);
-    }
-
-    void bind()
-    {
-        require(wglMakeCurrent(dc, context) != FALSE, "绑定 WGL 上下文失败");
-        using interval_fn = BOOL(WINAPI*)(int);
-        if (mode == surface_mode::window)
-            if (auto interval = reinterpret_cast<interval_fn>(proc("wglSwapIntervalEXT")))
-                interval(0);
-    }
-    void unbind() { wglMakeCurrent(nullptr, nullptr); }
-    void swap() { require(SwapBuffers(dc) != FALSE, "窗口交换缓冲失败"); }
-
-    void dispose()
-    {
-        native.store(nullptr);
-        if (context)
-            wglDeleteContext(context);
-        context = nullptr;
-        if (hwnd && IsWindow(hwnd))
-        {
-            if (dc)
-                ReleaseDC(hwnd, dc);
-            ShowWindow(hwnd, SW_HIDE);
-            if (mode != surface_mode::texture && GetParent(hwnd))
-                SetParent(hwnd, nullptr);
-            DestroyWindow(hwnd);
-        }
-        dc = nullptr;
-        hwnd = nullptr;
-        if (!class_name.empty())
-            UnregisterClassW(class_name.c_str(), GetModuleHandleW(nullptr));
-    }
-
-    void cursor()
-    {
-        // 系统光标资源编号按公开枚举顺序排列
-        static constexpr int ids[] = { 32512, 32513, 32515, 32649, 32646, 32645, 32644, 32643, 32642, 32648, 0 };
-        int id = ids[static_cast<unsigned>(cfg.cursor)];
-        SetCursor(id ? LoadCursorW(nullptr, MAKEINTRESOURCEW(id)) : nullptr);
-    }
-    void focus_window()
-    {
-        if (mode != surface_mode::window)
-            return;
-        if (native.load())
-            SetFocus(hwnd);
-    }
-
-    void report_size()
-    {
-        RECT r{};
-        if (!GetClientRect(hwnd, &r))
-            return;
-        dpi.store(float(GetDpiForWindow(hwnd)) / 96.0f);
-        update_size(r.right, r.bottom, cfg.shown() && !IsIconic(hwnd));
-    }
-
-    void apply_native(change what)
-    {
-        if (!native.load())
-            return;
-        if (what == change::title)
-        {
-            if (!cfg.parent)
-                SetWindowTextW(hwnd, wide(cfg.title).c_str());
-            return;
-        }
-        if (what == change::cursor)
-        {
-            if (tracking)
-                cursor();
-            return;
-        }
-        if (what == change::visible)
-        {
-            ShowWindow(hwnd, cfg.shown() ? SW_SHOWNOACTIVATE : SW_HIDE);
-            report_size();
-            return;
-        }
-        DWORD style = (cfg.parent ? WS_CHILD : WS_OVERLAPPEDWINDOW) | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
-        if (what == change::parent)
-        {
-            auto parent = static_cast<HWND>(cfg.parent);
-            require(!parent || IsWindow(parent), "切换目标父窗口无效");
-            ShowWindow(hwnd, SW_HIDE);
-            if (parent)
-                SetWindowLongPtrW(hwnd, GWL_STYLE, style);
-            SetLastError(0);
-            auto old = SetParent(hwnd, parent);
-            require(old || GetLastError() == 0, "切换父窗口失败");
-            if (!parent)
-                SetWindowLongPtrW(hwnd, GWL_STYLE, style);
-            apply_window(change::title);
-        }
-        RECT r{ 0, 0, std::max(cfg.w, 1), std::max(cfg.h, 1) };
-        if (!cfg.parent)
-            AdjustWindowRectExForDpi(&r, style, FALSE, WS_EX_NOPARENTNOTIFY, GetDpiForWindow(hwnd));
-        SetWindowPos(hwnd, nullptr, cfg.x, cfg.y, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | (cfg.shown() ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
-        report_size();
-    }
-
-    static int mods()
-    {
-        auto down = [](int v) { return (GetKeyState(v) & 0x8000) != 0; };
-        return down(VK_SHIFT) | (down(VK_CONTROL) << 1) | (down(VK_MENU) << 2) | ((down(VK_LWIN) || down(VK_RWIN)) << 3);
-    }
-
-    static int keycode(int v, int scan)
-    {
-        if ((v >= 'A' && v <= 'Z') || (v >= '0' && v <= '9') || v == ' ')
-            return v;
-        if (v >= VK_F1 && v <= VK_F24)
-            return 290 + v - VK_F1;
-        if (v >= VK_NUMPAD0 && v <= VK_NUMPAD9)
-            return 320 + v - VK_NUMPAD0;
-        bool ext = (scan & 256) != 0;
-        if (v == VK_RETURN && ext)
-            return 335;
-        if (v == VK_SHIFT)
-            return (scan & 255) == 54 ? 344 : 340;
-        if (v == VK_CONTROL)
-            return ext ? 345 : 341;
-        if (v == VK_MENU)
-            return ext ? 346 : 342;
-        static constexpr int map[][2] = { { VK_ESCAPE, 256 },   { VK_RETURN, 257 },   { VK_TAB, 258 },      { VK_BACK, 259 },      { VK_INSERT, 260 }, { VK_DELETE, 261 },  { VK_RIGHT, 262 },
-                                          { VK_LEFT, 263 },     { VK_DOWN, 264 },     { VK_UP, 265 },       { VK_PRIOR, 266 },     { VK_NEXT, 267 },   { VK_HOME, 268 },    { VK_END, 269 },
-                                          { VK_CAPITAL, 280 },  { VK_SCROLL, 281 },   { VK_NUMLOCK, 282 },  { VK_SNAPSHOT, 283 },  { VK_PAUSE, 284 },  { VK_DECIMAL, 330 }, { VK_DIVIDE, 331 },
-                                          { VK_MULTIPLY, 332 }, { VK_SUBTRACT, 333 }, { VK_ADD, 334 },      { VK_LWIN, 343 },      { VK_RWIN, 347 },   { VK_APPS, 348 },    { VK_OEM_1, 59 },
-                                          { VK_OEM_PLUS, 61 },  { VK_OEM_COMMA, 44 }, { VK_OEM_MINUS, 45 }, { VK_OEM_PERIOD, 46 }, { VK_OEM_2, 47 },   { VK_OEM_3, 96 },    { VK_OEM_4, 91 },
-                                          { VK_OEM_5, 92 },     { VK_OEM_6, 93 },     { VK_OEM_7, 39 } };
-        for (auto [vk, code] : map)
-            if (vk == v)
-                return code;
-        return -1;
-    }
-
-    void dropped(HDROP handle)
-    {
-        struct guard
-        {
-            HDROP h;
-            ~guard() { DragFinish(h); }
-        } release{ handle };
-        POINT pt{};
-        DragQueryPoint(handle, &pt);
-        std::vector<std::string> paths;
-        UINT count = DragQueryFileW(handle, 0xffffffffu, nullptr, 0);
-        for (UINT i = 0; i < count; ++i)
-        {
-            UINT n = DragQueryFileW(handle, i, nullptr, 0);
-            std::wstring path(n + 1, L'\0');
-            DragQueryFileW(handle, i, path.data(), n + 1);
-            int len = WideCharToMultiByte(CP_UTF8, 0, path.data(), n, nullptr, 0, nullptr, nullptr);
-            std::string utf8(len, '\0');
-            WideCharToMultiByte(CP_UTF8, 0, path.data(), n, utf8.data(), len, nullptr, nullptr);
-            paths.push_back(std::move(utf8));
-        }
-        files(std::move(paths), pt.x, pt.y);
-    }
-
-    static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l)
-    {
-        if (msg == WM_NCCREATE)
-            SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams));
-        auto* s = reinterpret_cast<impl_t*>(GetWindowLongPtrW(h, GWLP_USERDATA));
-        if (s && s->native.load())
-        {
-            try
-            {
-                return s->message(h, msg, w, l);
-            }
-            catch (...)
-            {
-                SPDLOG_ERROR("窗口消息处理失败");
-                s->stop();
-                return 0;
-            }
-        }
-        return DefWindowProcW(h, msg, w, l);
-    }
-
-    LRESULT message(HWND h, UINT msg, WPARAM w, LPARAM l)
-    {
-        switch (msg)
-        {
-            case WM_ERASEBKGND: return 1;
-            case WM_PAINT:
-                ValidateRect(h, nullptr);
-                request_redraw();
-                return 0;
-            case WM_CLOSE: close_request(); return 0;
-            case WM_DESTROY:
-                stop();
-                native.store(nullptr);
-                return 0;
-            case WM_SIZE: report_size(); return 0;
-            case WM_DPICHANGED:
-                if (!cfg.parent)
-                {
-                    auto r = reinterpret_cast<RECT*>(l);
-                    SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOACTIVATE | SWP_NOZORDER);
-                }
-                report_size();
-                return 0;
-            case WM_SETCURSOR:
-                if (LOWORD(l) == HTCLIENT)
-                {
-                    cursor();
-                    return TRUE;
-                }
-                break;
-            case WM_SETFOCUS: post_focus(true); return 0;
-            case WM_KILLFOCUS:
-                surrogate = held = 0;
-                if (GetCapture() == h)
-                    ReleaseCapture();
-                post_focus(false);
-                return 0;
-            case WM_MOUSEMOVE:
-                if (!tracking)
-                {
-                    TRACKMOUSEEVENT t{ sizeof(t), TME_LEAVE, h, 0 };
-                    tracking = TrackMouseEvent(&t) != FALSE;
-                    post_cursor_enter(true);
-                }
-                post_cursor_pos(GET_X_LPARAM(l), GET_Y_LPARAM(l));
-                return 0;
-            case WM_MOUSELEAVE:
-                tracking = false;
-                post_cursor_enter(false);
-                return 0;
-            case WM_LBUTTONDOWN:
-            case WM_LBUTTONUP:
-            case WM_RBUTTONDOWN:
-            case WM_RBUTTONUP:
-            case WM_MBUTTONDOWN:
-            case WM_MBUTTONUP:
-            case WM_XBUTTONDOWN:
-            case WM_XBUTTONUP:
-                {
-                    int b = msg <= WM_LBUTTONUP ? 0 : msg <= WM_RBUTTONUP ? 1 : msg <= WM_MBUTTONUP ? 2 : (GET_XBUTTON_WPARAM(w) == XBUTTON1 ? 3 : 4);
-                    bool down = msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN;
-                    if (down)
-                    {
-                        SetFocus(h);
-                        if (!held)
-                            SetCapture(h);
-                        held |= 1u << b;
-                    }
-                    else
-                        held &= ~(1u << b);
-                    post_mouse_button(b, down, GET_X_LPARAM(l), GET_Y_LPARAM(l), mods());
-                    if (!held && GetCapture() == h)
-                        ReleaseCapture();
-                    return b >= 3 ? TRUE : 0;
-                }
-            case WM_CAPTURECHANGED:
-                if (held)
-                {
-                    event_queue.push([this] {
-                        cancel_input(false);
-                        wake();
-                    });
-                    wake_event();
-                }
-                held = 0;
-                return 0;
-            case WM_MOUSEWHEEL:
-            case WM_MOUSEHWHEEL:
-                {
-                    double step = double(GET_WHEEL_DELTA_WPARAM(w)) / WHEEL_DELTA;
-                    post_scroll(msg == WM_MOUSEHWHEEL ? step : 0, msg == WM_MOUSEWHEEL ? step : 0, mods());
-                    return 0;
-                }
-            case WM_KEYDOWN:
-            case WM_SYSKEYDOWN:
-            case WM_KEYUP:
-            case WM_SYSKEYUP:
-                {
-                    int scan = (l >> 16) & 511;
-                    int a = (msg == WM_KEYUP || msg == WM_SYSKEYUP) ? 0 : (l & (1u << 30)) ? 2 : 1;
-                    post_key(keycode(int(w), scan), scan, a, mods());
-                    break;
-                }
-            case WM_CHAR:
-                {
-                    unsigned c = unsigned(w);
-                    if (c >= 0xd800 && c <= 0xdbff)
-                    {
-                        surrogate = c;
-                        return 0;
-                    }
-                    if (c >= 0xdc00 && c <= 0xdfff && surrogate)
-                        c = 0x10000 + ((surrogate - 0xd800) << 10) + c - 0xdc00;
-                    surrogate = 0;
-                    post_char(c);
-                    return 0;
-                }
-            case WM_DROPFILES: dropped(reinterpret_cast<HDROP>(w)); return 0;
-        }
-        return DefWindowProcW(h, msg, w, l);
-    }
-
-    void pump()
-    {
-        require(MsgWaitForMultipleObjectsEx(1, &signal, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) != WAIT_FAILED, "等待窗口消息失败");
-        MSG msg{};
-        for (int i = 0; i < 256 && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE); ++i)
-        {
-            if (msg.message == WM_QUIT)
-                stop();
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-
-#else
-    Display* x = nullptr;
-    Display* gl = nullptr;
-    GLXContext context = nullptr;
-    GLXFBConfig config_id = nullptr;
-    GLXDrawable drawable = 0;
-    Window win = 0;
-    Colormap cmap = 0;
-    XIM im = nullptr;
-    XIC ic = nullptr;
-    int signal = -1, screen = 0;
-    bool mapped = false;
-    bool swap_sync = false;
-    int client_w = 0, client_h = 0;
-    std::array<bool, 256> pressed{};
-    Atom wm_delete = 0, wm_protocols = 0;
-    struct drag_state
-    {
-        Atom enter, position, status, drop, finished, selection, uri, copy, property;
-        Window source = 0;
-        int x = 0, y = 0;
-    } drag{};
-
-    ~impl_t()
-    {
-        if (signal >= 0)
-            ::close(signal);
-    }
-
-    void make_signal()
-    {
-        signal = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-        require(signal >= 0, "创建事件线程唤醒描述符失败");
-    }
-    void wake_event()
-    {
-        if (signal < 0)
-            return;
-        std::uint64_t one = 1;
-        while (::write(signal, &one, sizeof(one)) < 0 && errno == EINTR) {}
-    }
-
-    static void* proc(const char* name) { return reinterpret_cast<void*>(glXGetProcAddressARB(reinterpret_cast<const GLubyte*>(name))); }
-    bool extension(std::string_view name)
-    {
-        const char* ext = glXQueryExtensionsString(gl, screen);
-        if (!ext)
-            return false;
-        return (" " + std::string(ext) + " ").find(" " + std::string(name) + " ") != std::string::npos;
-    }
-
-    void create_gl(GLXContext shared)
-    {
-        using fn = GLXContext (*)(Display*, GLXFBConfig, GLXContext, Bool, const int*);
-        auto create = reinterpret_cast<fn>(proc("glXCreateContextAttribsARB"));
-        require(create && extension("GLX_ARB_create_context") && extension("GLX_ARB_create_context_profile"), "缺少 GLX 核心上下文扩展");
-        const int attrs[] = { 0x2091, 4, 0x2092, 3, 0x9126, 1, None };
-        context = create(gl, config_id, shared, True, attrs);
-        require(context != nullptr, "创建 OpenGL 4.3 核心上下文失败");
-    }
-
-    void share()
-    {
-        gl = glXGetCurrentDisplay();
-        auto host = glXGetCurrentContext();
-        require(gl && host, "当前线程未绑定宿主 GLX 上下文");
-        int id = 0;
-        require(glXQueryContext(gl, host, GLX_SCREEN, &screen) == Success && glXQueryContext(gl, host, GLX_FBCONFIG_ID, &id) == Success && id > 0, "读取宿主 GLX 配置失败");
-        int count = 0;
-        auto list = glXGetFBConfigs(gl, screen, &count);
-        for (int i = 0; list && i < count; ++i)
-        {
-            int number = 0, types = 0;
-            glXGetFBConfigAttrib(gl, list[i], GLX_FBCONFIG_ID, &number);
-            glXGetFBConfigAttrib(gl, list[i], GLX_DRAWABLE_TYPE, &types);
-            if (number == id && (types & GLX_PBUFFER_BIT))
-                config_id = list[i];
-        }
-        if (list)
-            XFree(list);
-        require(config_id != nullptr, "宿主 GLX 配置不支持离屏缓冲");
-        create_gl(host);
-    }
-
-    Atom atom(const char* name) { return XInternAtom(x, name, False); }
-    Window parent_id() const { return cfg.parent ? static_cast<Window>(reinterpret_cast<std::uintptr_t>(cfg.parent)) : RootWindow(x, screen); }
-
-    void create_surface()
-    {
-        const bool hidden = mode == surface_mode::offscreen;
-        if (mode == surface_mode::texture)
-        {
-            const int attrs[] = { GLX_PBUFFER_WIDTH, 1, GLX_PBUFFER_HEIGHT, 1, None };
-            drawable = glXCreatePbuffer(gl, config_id, attrs);
-            require(drawable != 0, "创建离屏缓冲失败");
-            update_size(cfg.w, cfg.h, cfg.shown());
-            return;
-        }
-        x = XOpenDisplay(nullptr);
-        require(x != nullptr, "打开事件连接失败");
-        screen = DefaultScreen(x);
-        gl = XOpenDisplay(DisplayString(x));
-        require(gl != nullptr, "打开渲染连接失败");
-        const int attrs[] = { GLX_X_RENDERABLE,
-                              True,
-                              GLX_DRAWABLE_TYPE,
-                              GLX_WINDOW_BIT,
-                              GLX_RENDER_TYPE,
-                              GLX_RGBA_BIT,
-                              GLX_DOUBLEBUFFER,
-                              True,
-                              GLX_RED_SIZE,
-                              8,
-                              GLX_GREEN_SIZE,
-                              8,
-                              GLX_BLUE_SIZE,
-                              8,
-                              GLX_SAMPLE_BUFFERS,
-                              0,
-                              None };
-        int count = 0;
-        auto list = glXChooseFBConfig(gl, screen, attrs, &count);
-        if (list && count)
-            config_id = list[0];
-        if (list)
-            XFree(list);
-        require(config_id != nullptr, "没有可用的 GLX 窗口配置");
-        create_gl(nullptr);
-        auto vi = glXGetVisualFromFBConfig(gl, config_id);
-        require(vi != nullptr, "找不到 GLX 窗口视觉格式");
-        XVisualInfo query{};
-        query.visualid = vi->visualid;
-        XFree(vi);
-        vi = XGetVisualInfo(x, VisualIDMask, &query, &count);
-        require(vi != nullptr, "事件连接无法匹配窗口视觉格式");
-        cmap = XCreateColormap(x, RootWindow(x, screen), vi->visual, AllocNone);
-        XSetWindowAttributes a{};
-        a.colormap = cmap;
-        a.border_pixel = 0;
-        a.event_mask =
-            hidden
-                ? 0
-                : (ExposureMask | StructureNotifyMask | FocusChangeMask | PointerMotionMask | ButtonPressMask | ButtonReleaseMask | KeyPressMask | KeyReleaseMask | EnterWindowMask | LeaveWindowMask);
-        win = XCreateWindow(x, hidden ? RootWindow(x, screen) : parent_id(), hidden ? 0 : cfg.x, hidden ? 0 : cfg.y, std::max(cfg.w, 1), std::max(cfg.h, 1), 0, vi->depth, InputOutput, vi->visual,
-                            CWColormap | CWBorderPixel | CWEventMask, &a);
-        XFree(vi);
-        require(win != 0, "创建 X11 窗口失败");
-        drawable = win;
-        if (auto value = XGetDefault(x, "Xft", "dpi"))
-        {
-            double scale = std::strtod(value, nullptr) / 96.0;
-            if (scale > 0 && std::isfinite(scale))
-                dpi.store(float(scale));
-        }
-        if (hidden)
-        {
-            XSync(x, False);
-            update_size(cfg.w, cfg.h, cfg.shown());
-            return;
-        }
-        wm_delete = atom("WM_DELETE_WINDOW");
-        wm_protocols = atom("WM_PROTOCOLS");
-        XSetWMProtocols(x, win, &wm_delete, 1);
-        drag = { atom("XdndEnter"),     atom("XdndPosition"),  atom("XdndStatus"),     atom("XdndDrop"), atom("XdndFinished"),
-                 atom("XdndSelection"), atom("text/uri-list"), atom("XdndActionCopy"), atom("_RV_DROP") };
-        unsigned long version = 5;
-        XChangeProperty(x, win, atom("XdndAware"), XA_ATOM, 32, PropModeReplace, reinterpret_cast<unsigned char*>(&version), 1);
-        Bool detectable = False;
-        XkbSetDetectableAutoRepeat(x, True, &detectable);
-        im = XOpenIM(x, nullptr, nullptr, nullptr);
-        if (im)
-            ic = XCreateIC(im, XNInputStyle, XIMPreeditNothing | XIMStatusNothing, XNClientWindow, win, XNFocusWindow, win, nullptr);
-        native.store(reinterpret_cast<void*>(std::uintptr_t(win)));
-        apply_window(change::title);
-        apply_window(change::cursor);
-        apply_window(change::rect);
-        XSync(x, False);
-    }
-
-    void bind()
-    {
-        require(glXMakeContextCurrent(gl, drawable, drawable, context) == True, "绑定 GLX 上下文失败");
-        if (mode != surface_mode::window)
-            return;
-        using ext_fn = void (*)(Display*, GLXDrawable, int);
-        using mesa_fn = int (*)(unsigned);
-        using sgi_fn = int (*)(int);
-        auto ext = reinterpret_cast<ext_fn>(proc("glXSwapIntervalEXT"));
-        auto mesa = reinterpret_cast<mesa_fn>(proc("glXSwapIntervalMESA"));
-        auto sgi = reinterpret_cast<sgi_fn>(proc("glXSwapIntervalSGI"));
-        if (extension("GLX_EXT_swap_control") && ext)
-        {
-            ext(gl, drawable, 1);
-            swap_sync = true;
-        }
-        else if (extension("GLX_MESA_swap_control") && mesa && mesa(1) == 0)
-        {
-            swap_sync = true;
-        }
-        else if (extension("GLX_SGI_swap_control") && sgi && sgi(1) == 0)
-        {
-            swap_sync = true;
-        }
-        else
-        {
-            SPDLOG_WARN("无法设置 GLX 交换间隔，退回固定休眠限速");
-        }
-    }
-    void unbind() { glXMakeContextCurrent(gl, None, None, nullptr); }
-    void swap() { glXSwapBuffers(gl, drawable); }
-
-    void dispose()
-    {
-        native.store(nullptr);
-        if (gl && context)
-            glXDestroyContext(gl, context);
-        if (gl && mode == surface_mode::texture && drawable)
-            glXDestroyPbuffer(gl, drawable);
-        if (gl && mode != surface_mode::texture)
-            XCloseDisplay(gl);
-        if (ic)
-            XDestroyIC(ic);
-        if (im)
-            XCloseIM(im);
-        if (x && win)
-            XDestroyWindow(x, win);
-        if (x && cmap)
-            XFreeColormap(x, cmap);
-        if (x)
-            XCloseDisplay(x);
-        context = nullptr;
-        gl = x = nullptr;
-        drawable = win = 0;
-        ic = nullptr;
-        im = nullptr;
-    }
-
-    void focus_window()
-    {
-        if (mode != surface_mode::window)
-            return;
-        if (win && mapped)
-        {
-            XSetInputFocus(x, win, RevertToParent, CurrentTime);
-            XFlush(x);
-        }
-    }
-    void report_size() { update_size(client_w, client_h, mapped && cfg.shown()); }
-    void apply_native(change what)
-    {
-        if (!win)
-            return;
-        if (what == change::title)
-        {
-            XChangeProperty(x, win, atom("_NET_WM_NAME"), atom("UTF8_STRING"), 8, PropModeReplace, reinterpret_cast<const unsigned char*>(cfg.title.data()), int(cfg.title.size()));
-        }
-        else if (what == change::cursor)
-        {
-            static constexpr unsigned shapes[] = { XC_left_ptr,         XC_xterm,           XC_crosshair, XC_hand2, XC_fleur, XC_sb_v_double_arrow, XC_sb_h_double_arrow,
-                                                   XC_top_right_corner, XC_top_left_corner, XC_X_cursor };
-            Cursor c;
-            if (cfg.cursor == cursor_shape::hidden)
-            {
-                char bit = 0;
-                XColor black{};
-                auto mask = XCreateBitmapFromData(x, win, &bit, 1, 1);
-                c = XCreatePixmapCursor(x, mask, mask, &black, &black, 0, 0);
-                XFreePixmap(x, mask);
-            }
-            else
-                c = XCreateFontCursor(x, shapes[static_cast<unsigned>(cfg.cursor)]);
-            XDefineCursor(x, win, c);
-            XFreeCursor(x, c);
-        }
-        else
-        {
-            if (what == change::parent)
-            {
-                XUnmapWindow(x, win);
-                mapped = false;
-                XReparentWindow(x, win, parent_id(), cfg.x, cfg.y);
-            }
-            if (what != change::visible)
-            {
-                client_w = std::max(1, cfg.w);
-                client_h = std::max(1, cfg.h);
-                XMoveResizeWindow(x, win, cfg.x, cfg.y, client_w, client_h);
-            }
-            if (cfg.shown())
-                XMapWindow(x, win);
-            else
-                XUnmapWindow(x, win);
-            report_size();
-        }
-        XFlush(x);
-    }
-
-    static int mods(unsigned mask) { return ((mask & ShiftMask) ? 1 : 0) | ((mask & ControlMask) ? 2 : 0) | ((mask & Mod1Mask) ? 4 : 0) | ((mask & Mod4Mask) ? 8 : 0); }
-    static int keycode(KeySym k)
-    {
-        if (k >= XK_a && k <= XK_z)
-            return int(k - XK_a) + 'A';
-        if (k >= 32 && k <= 126)
-            return int(k);
-        if (k >= XK_F1 && k <= XK_F25)
-            return 290 + int(k - XK_F1);
-        if (k >= XK_KP_0 && k <= XK_KP_9)
-            return 320 + int(k - XK_KP_0);
-        static constexpr int map[][2] = { { XK_Escape, 256 },   { XK_Return, 257 },     { XK_Tab, 258 },       { XK_BackSpace, 259 },   { XK_Insert, 260 },      { XK_Delete, 261 },
-                                          { XK_Right, 262 },    { XK_Left, 263 },       { XK_Down, 264 },      { XK_Up, 265 },          { XK_Page_Up, 266 },     { XK_Page_Down, 267 },
-                                          { XK_Home, 268 },     { XK_End, 269 },        { XK_Caps_Lock, 280 }, { XK_Scroll_Lock, 281 }, { XK_Num_Lock, 282 },    { XK_Print, 283 },
-                                          { XK_Pause, 284 },    { XK_KP_Decimal, 330 }, { XK_KP_Divide, 331 }, { XK_KP_Multiply, 332 }, { XK_KP_Subtract, 333 }, { XK_KP_Add, 334 },
-                                          { XK_KP_Enter, 335 }, { XK_KP_Equal, 336 },   { XK_Shift_L, 340 },   { XK_Control_L, 341 },   { XK_Alt_L, 342 },       { XK_Super_L, 343 },
-                                          { XK_Shift_R, 344 },  { XK_Control_R, 345 },  { XK_Alt_R, 346 },     { XK_Super_R, 347 },     { XK_Menu, 348 } };
-        for (auto [sym, code] : map)
-            if (k == KeySym(sym))
-                return code;
-        return -1;
-    }
-
-    void characters(XKeyEvent& e)
-    {
-        std::string text(64, '\0');
-        int n;
-        if (ic)
-        {
-            Status status;
-            KeySym sym;
-            n = Xutf8LookupString(ic, &e, text.data(), int(text.size()), &sym, &status);
-            if (status == XBufferOverflow)
-            {
-                text.resize(n);
-                n = Xutf8LookupString(ic, &e, text.data(), int(text.size()), &sym, &status);
-            }
-            if (status != XLookupChars && status != XLookupBoth)
-                return;
-        }
-        else
-            n = XLookupString(&e, text.data(), int(text.size()), nullptr, nullptr);
-        for (int i = 0; i < n;)
-        {
-            unsigned c = static_cast<unsigned char>(text[i++]);
-            if (!ic || c < 128)
-            {
-                post_char(c);
-                continue;
-            }
-            if (c < 0xc2 || c > 0xf4)
-                continue;
-            int extra = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
-            if (i + extra > n)
-                break;
-            c &= 0x7f >> (extra + 1);
-            while (extra--)
-                c = (c << 6) | (text[i++] & 63);
-            post_char(c);
-        }
-    }
-
-    void reply(Atom type, bool ok)
-    {
-        if (!drag.source)
-            return;
-        XEvent out{};
-        auto& m = out.xclient;
-        m.type = ClientMessage;
-        m.window = drag.source;
-        m.message_type = type;
-        m.format = 32;
-        m.data.l[0] = long(win);
-        m.data.l[1] = ok ? 1 : 0;
-        m.data.l[type == drag.status ? 4 : 2] = ok ? long(drag.copy) : 0;
-        XSendEvent(x, drag.source, False, NoEventMask, &out);
-        XFlush(x);
-    }
-
-    void client_message(const XClientMessageEvent& m)
-    {
-        auto* data = m.data.l;
-        if (m.message_type == wm_protocols && Atom(data[0]) == wm_delete)
-            close_request();
-        else if (m.message_type == drag.enter)
-            drag.source = Window(data[0]);
-        else if (m.message_type == drag.position && Window(data[0]) == drag.source)
-        {
-            Window child;
-            XTranslateCoordinates(x, RootWindow(x, screen), win, std::int16_t(data[2] >> 16), std::int16_t(data[2]), &drag.x, &drag.y, &child);
-            reply(drag.status, true);
-        }
-        else if (m.message_type == drag.drop && Window(data[0]) == drag.source)
-        {
-            XConvertSelection(x, drag.selection, drag.uri, drag.property, win, Time(data[2]));
-            XFlush(x);
-        }
-    }
-
-    void selection(const XSelectionEvent& e)
-    {
-        if (e.selection != drag.selection)
-            return;
-        unsigned char* bytes = nullptr;
-        unsigned long n = 0, left = 0;
-        int format = 0;
-        Atom type = None;
-        std::vector<std::string> paths;
-        if (e.property == drag.property && XGetWindowProperty(x, win, e.property, 0, 262144, True, drag.uri, &type, &format, &n, &left, &bytes) == Success && bytes && !left && type == drag.uri &&
-            format == 8)
-        {
-            std::string_view lines(reinterpret_cast<char*>(bytes), n);
-            constexpr std::string_view hex = "0123456789ABCDEF";
-            while (!lines.empty())
-            {
-                auto end = lines.find_first_of("\r\n");
-                auto line = lines.substr(0, end);
-                lines.remove_prefix(end == lines.npos ? lines.size() : end + 1);
-                if (line.starts_with("file://localhost/"))
-                    line.remove_prefix(16);
-                else if (line.starts_with("file:///"))
-                    line.remove_prefix(7);
-                else
-                    continue;
-                std::string path;
-                for (std::size_t i = 0; i < line.size(); ++i)
-                {
-                    if (line[i] == '%' && i + 2 < line.size())
-                    {
-                        auto digit = [&](char c) { return hex.find(c >= 'a' && c <= 'f' ? char(c - 32) : c); };
-                        auto a = digit(line[i + 1]), b = digit(line[i + 2]);
-                        if (a < 16 && b < 16)
-                        {
-                            path.push_back(char(a * 16 + b));
-                            i += 2;
-                            continue;
-                        }
-                    }
-                    path.push_back(line[i]);
-                }
-                if (path.find('\0') == path.npos)
-                    paths.push_back(std::move(path));
-            }
-        }
-        if (bytes)
-            XFree(bytes);
-        reply(drag.finished, !paths.empty());
-        drag.source = 0;
-        if (!paths.empty())
-            files(std::move(paths), drag.x, drag.y);
-    }
-
-    void message(XEvent& e)
-    {
-        switch (e.type)
-        {
-            case ClientMessage: client_message(e.xclient); break;
-            case SelectionNotify: selection(e.xselection); break;
-            case DestroyNotify:
-                stop();
-                native.store(nullptr);
-                win = 0;
-                break;
-            case Expose: request_redraw(); break;
-            case ConfigureNotify:
-                client_w = e.xconfigure.width;
-                client_h = e.xconfigure.height;
-                report_size();
-                break;
-            case MapNotify:
-            case UnmapNotify:
-                mapped = e.type == MapNotify;
-                report_size();
-                break;
-            case FocusIn:
-            case FocusOut:
-                if (ic)
-                {
-                    if (e.type == FocusIn)
-                        XSetICFocus(ic);
-                    else
-                        XUnsetICFocus(ic);
-                }
-                if (e.type == FocusOut)
-                    pressed.fill(false);
-                post_focus(e.type == FocusIn);
-                break;
-            case EnterNotify:
-            case LeaveNotify: post_cursor_enter(e.type == EnterNotify); break;
-            case MotionNotify: post_cursor_pos(e.xmotion.x, e.xmotion.y); break;
-            case ButtonPress:
-            case ButtonRelease:
-                {
-                    auto& m = e.xbutton;
-                    int b = int(m.button), flags = mods(m.state);
-                    bool down = e.type == ButtonPress;
-                    if (b >= 4 && b <= 7)
-                    {
-                        if (down)
-                            post_scroll((b == 7) - (b == 6), (b == 4) - (b == 5), flags);
-                        break;
-                    }
-                    if (down)
-                        focus_window();
-                    post_mouse_button(b == 1 ? 0 : b == 2 ? 2 : b == 3 ? 1 : b - 5, down, m.x, m.y, flags);
-                    break;
-                }
-            case KeyPress:
-            case KeyRelease:
-                {
-                    auto& k = e.xkey;
-                    bool down = e.type == KeyPress;
-                    unsigned scan = k.keycode & 255;
-                    int action = !down ? 0 : pressed[scan] ? 2 : 1;
-                    pressed[scan] = down;
-                    post_key(keycode(XLookupKeysym(&k, 0)), int(scan), action, mods(k.state));
-                    if (down)
-                        characters(k);
-                    break;
-                }
-        }
-    }
-
-    void pump()
-    {
-        if (x == nullptr)
-        {
-            pollfd wake_fd{ signal, POLLIN, 0 };
-            const int n = ::poll(&wake_fd, 1, -1);
-            if (n < 0 && errno == EINTR)
-                return;
-            require(n >= 0, "等待唤醒描述符失败");
-            if (wake_fd.revents & POLLIN)
-            {
-                std::uint64_t count;
-                while (::read(signal, &count, sizeof(count)) < 0 && errno == EINTR) {}
-            }
-            return;
-        }
-        pollfd fds[] = { { ConnectionNumber(x), POLLIN, 0 }, { signal, POLLIN, 0 } };
-        int n = ::poll(fds, 2, XPending(x) ? 0 : -1);
-        if (n < 0 && errno == EINTR)
-            return;
-        require(n >= 0 && !(fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)), "X11 连接失效");
-        if (fds[1].revents & POLLIN)
-        {
-            std::uint64_t count;
-            while (::read(signal, &count, sizeof(count)) < 0 && errno == EINTR) {}
-        }
-        for (int i = 0; i < 256 && win && XPending(x); ++i)
-        {
-            XEvent e{};
-            XNextEvent(x, &e);
-            if (!XFilterEvent(&e, None))
-                message(e);
-        }
-    }
-#endif
 
     void request_redraw()
     {
@@ -1665,7 +1773,7 @@ struct runtime_visualizer::impl_t
                 cb.button(b, action, x, y, mods);
             wake();
         });
-        wake_event();
+        platform.wake_event();
     }
 
     void post_cursor_pos(double x, double y)
@@ -1677,7 +1785,7 @@ struct runtime_visualizer::impl_t
                 cb.motion(x, y);
             wake();
         });
-        wake_event();
+        platform.wake_event();
     }
 
     void post_cursor_enter(bool entered)
@@ -1687,7 +1795,7 @@ struct runtime_visualizer::impl_t
                 cb.enter(entered);
             wake();
         });
-        wake_event();
+        platform.wake_event();
     }
 
     void post_scroll(double dx, double dy, int mods)
@@ -1697,7 +1805,7 @@ struct runtime_visualizer::impl_t
                 cb.scroll(dx, dy, mods);
             wake();
         });
-        wake_event();
+        platform.wake_event();
     }
 
     void post_key(int key, int scan, int action, int mods)
@@ -1711,7 +1819,7 @@ struct runtime_visualizer::impl_t
                 cb.key(key, scan, action, mods);
             wake();
         });
-        wake_event();
+        platform.wake_event();
     }
 
     void post_char(unsigned int codepoint)
@@ -1723,7 +1831,7 @@ struct runtime_visualizer::impl_t
                 cb.text(codepoint);
             wake();
         });
-        wake_event();
+        platform.wake_event();
     }
 
     void post_focus(bool focused)
@@ -1735,7 +1843,7 @@ struct runtime_visualizer::impl_t
                 cb.focus(focused);
             wake();
         });
-        wake_event();
+        platform.wake_event();
     }
 
     void post_drop(int count, const char* const* paths, double x, double y)
@@ -1754,7 +1862,7 @@ struct runtime_visualizer::impl_t
     static void load_gl()
     {
         static std::once_flag once;
-        std::call_once(once, [] { require(gladLoadGLLoader(&proc) != 0 && GLAD_GL_VERSION_4_3, "需要支持 OpenGL 4.3 的加载器和驱动"); });
+        std::call_once(once, [] { require(gladLoadGLLoader(&platform_detail::proc) != 0 && GLAD_GL_VERSION_4_3, "需要支持 OpenGL 4.3 的加载器和驱动"); });
     }
 
     bool can_render() const noexcept
@@ -1794,14 +1902,14 @@ struct runtime_visualizer::impl_t
         bool bound = false, entered = false;
         try
         {
-            bind();
+            platform.bind();
             bound = true;
             load_gl();
             GLint max_tex = 0, max_rbo = 0;
             glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
             glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &max_rbo);
             max_extent = std::min(max_tex, max_rbo);
-            if (mode == surface_mode::texture)
+            if (platform.mode == surface_mode::texture)
                 max_extent = std::min(max_extent, int(frame_slot::size_mask));
             require(max_extent > 0, "无法取得渲染目标尺寸上限");
             if (live)
@@ -1842,9 +1950,9 @@ struct runtime_visualizer::impl_t
             retire();
         }
         if (bound)
-            unbind();
+            platform.unbind();
         render_done.store(true);
-        wake_event();
+        platform.wake_event();
     }
 
     void event_main() noexcept
@@ -1856,7 +1964,7 @@ struct runtime_visualizer::impl_t
             while (event_queue.try_pop(f))
                 if (f)
                     f();
-            create_surface();
+            platform.create_surface(platform.mode);
             renderer = std::thread([this] { render_main(); });
             // 收到停止请求后仍继续响应窗口消息，直到渲染线程解绑上下文
             while (!render_done)
@@ -1868,7 +1976,7 @@ struct runtime_visualizer::impl_t
                             f();
                 }
                 if (!render_done)
-                    pump();
+                    platform.pump();
             }
         }
         catch (const std::exception& e)
@@ -1884,17 +1992,8 @@ struct runtime_visualizer::impl_t
         complete(false);
         if (renderer.joinable())
             renderer.join();
-        dispose();
+        platform.dispose();
     }
-
-#ifdef _WIN32
-    // 宿主拥有父窗口时，避免等待期间阻塞跨线程同步窗口消息
-    static void dispatch_sent()
-    {
-        MSG msg{};
-        PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
-    }
-#endif
 
     bool start(surface_mode surface, bool wait)
     {
@@ -1903,15 +2002,15 @@ struct runtime_visualizer::impl_t
             if (started)
                 return false;
             started = true;
-            this->mode = surface;
+            platform.mode = surface;
             try
             {
                 if (surface == surface_mode::texture)
                 {
                     require(frame_slot::supported(&published_slot), "帧槽地址未对齐或不支持无锁 64 位原子操作");
-                    share();
+                    platform.share();
                 }
-                make_signal();
+                platform.make_signal();
                 live.store(true);
                 worker = std::thread([this] { event_main(); });
             }
@@ -1921,22 +2020,13 @@ struct runtime_visualizer::impl_t
                 live.store(false);
                 complete(false);
                 if (surface == surface_mode::texture)
-                    dispose();
+                    platform.dispose();
                 return false;
             }
         }
         if (!wait)
             return true;
-#ifdef _WIN32
-        if (IsGUIThread(FALSE))
-        {
-            while (!initialized.try_wait())
-            {
-                MsgWaitForMultipleObjectsEx(0, nullptr, 10, QS_SENDMESSAGE, MWMO_INPUTAVAILABLE);
-                dispatch_sent();
-            }
-        }
-#endif
+        platform.wait_initialized(initialized);
         initialized.wait();
         return init_ok;
     }
@@ -1945,14 +2035,7 @@ struct runtime_visualizer::impl_t
     {
         if (!worker.joinable())
             return;
-#if defined(_WIN32) && defined(_MSC_VER)
-        if (IsGUIThread(FALSE))
-        {
-            HANDLE handle = worker.native_handle();
-            while (MsgWaitForMultipleObjectsEx(1, &handle, INFINITE, QS_SENDMESSAGE, MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0 + 1)
-                dispatch_sent();
-        }
-#endif
+        platform.wait_worker(worker);
         worker.join();
         // 停止时不再执行遗留任务，及时释放闭包持有的外部资源
         render_queue.clear();
@@ -1985,7 +2068,7 @@ inline bool runtime_visualizer::running() const
 }
 inline void* runtime_visualizer::native_window() const
 {
-    return impl->native.load();
+    return impl->platform.native_window();
 }
 inline float runtime_visualizer::display_scale() const
 {
@@ -1997,73 +2080,73 @@ inline const runtime_visualizer::frame_target& runtime_visualizer::current_targe
 }
 inline std::uint64_t* runtime_visualizer::frame_slot_address() const
 {
-    return impl->mode == surface_mode::texture ? &impl->published_slot : nullptr;
+    return impl->platform.mode == surface_mode::texture ? &impl->published_slot : nullptr;
 }
 
 inline void runtime_visualizer::set_parent_window(void* parent)
 {
     impl->event_queue.push([this, parent]() {
-        impl->cfg.parent = parent;
-        impl->apply_window(impl_t::change::parent);
+        impl->platform.state.parent = parent;
+        impl->platform.apply_parent();
     });
-    impl->wake_event();
+    impl->platform.wake_event();
 }
 inline void runtime_visualizer::set_rect(int x, int y, int width, int height)
 {
     impl->event_queue.push([this, x, y, width, height]() {
-        impl->cfg.x = x;
-        impl->cfg.y = y;
-        impl->cfg.w = width;
-        impl->cfg.h = height;
-        impl->apply_window(impl_t::change::rect);
+        impl->platform.state.x = x;
+        impl->platform.state.y = y;
+        impl->platform.state.w = width;
+        impl->platform.state.h = height;
+        impl->platform.apply_rect();
     });
-    impl->wake_event();
+    impl->platform.wake_event();
 }
 inline void runtime_visualizer::set_visible(bool visible)
 {
     impl->event_queue.push([this, visible]() {
-        impl->cfg.visible = visible;
-        impl->apply_window(impl_t::change::visible);
+        impl->platform.state.visible = visible;
+        impl->platform.apply_visible();
     });
-    impl->wake_event();
+    impl->platform.wake_event();
 }
 inline void runtime_visualizer::set_title(const char* title)
 {
     std::string value = title ? title : "";
     impl->event_queue.push([this, value = std::move(value)]() {
-        impl->cfg.title = value;
-        impl->apply_window(impl_t::change::title);
+        impl->platform.state.title = value;
+        impl->platform.apply_title();
     });
-    impl->wake_event();
+    impl->platform.wake_event();
 }
 inline void runtime_visualizer::set_focus()
 {
     impl->event_queue.push([this]() {
-        impl->focus_window();
+        impl->platform.focus_window();
     });
-    impl->wake_event();
+    impl->platform.wake_event();
 }
 inline void runtime_visualizer::set_cursor_shape(cursor_shape shape)
 {
     if (static_cast<unsigned>(shape) > static_cast<unsigned>(cursor_shape::hidden))
         return;
     impl->event_queue.push([this, shape]() {
-        impl->cfg.cursor = shape;
-        impl->apply_window(impl_t::change::cursor);
+        impl->platform.state.cursor = shape;
+        impl->platform.apply_cursor();
         if (impl->cb.shape)
             impl->cb.shape(shape);
     });
-    impl->wake_event();
+    impl->platform.wake_event();
 }
 inline void runtime_visualizer::set_display_scale(float scale)
 {
     if (!std::isfinite(scale) || scale <= 0)
         return;
     impl->event_queue.push([this, scale]() {
-        impl->cfg.scale = scale;
+        impl->platform.state.scale = scale;
         impl->dpi.store(scale, std::memory_order_release);
     });
-    impl->wake_event();
+    impl->platform.wake_event();
 }
 inline void runtime_visualizer::set_continuous_render(bool auto_render)
 {
@@ -2078,7 +2161,7 @@ inline void runtime_visualizer::request_redraw()
 inline void runtime_visualizer::enqueue_event(std::function<void()> f)
 {
     impl->event_queue.push(std::move(f));
-    impl->wake_event();
+    impl->platform.wake_event();
 }
 inline void runtime_visualizer::enqueue_render(std::function<void()> f)
 {
