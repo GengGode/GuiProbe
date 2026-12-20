@@ -1785,10 +1785,7 @@ struct runtime_visualizer::impl_t
     // ---- mode 差异集中点（渲染线程）----
 
     // 帧存储选择：texture 用帧池，其余用单帧 FBO
-    frame_image& acquire_frame(int w, int h)
-    {
-        return platform.mode == surface_mode::texture ? frames.writable(w, h) : single_frame(w, h);
-    }
+    frame_image& acquire_frame(int w, int h) { return platform.mode == surface_mode::texture ? frames.writable(w, h) : single_frame(w, h); }
 
     // 帧出口：window 交换、texture 发布、offscreen 仅保留内部 FBO
     void present(frame_image& out)
@@ -1802,11 +1799,8 @@ struct runtime_visualizer::impl_t
                 glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
                 platform.swap();
                 break;
-            case surface_mode::texture:
-                frames.publish(out);
-                break;
-            case surface_mode::offscreen:
-                break;
+            case surface_mode::texture: frames.publish(out); break;
+            case surface_mode::offscreen: break;
         }
     }
 
