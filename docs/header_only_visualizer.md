@@ -1,6 +1,6 @@
 # 窗口接入指南
 
-## 交付形式
+## 一、交付形式
 
 业务端只需要复制整个 `source/interface/guiprobe/` 目录。它不要求编译 GuiProbe 的 `.cpp`、配置
 GuiProbe 的静态库或 DLL，也不要求引入 GuiProbe 的 CMake 工程。第三方依赖由业务工程自己
@@ -16,7 +16,7 @@ GuiProbe 的静态库或 DLL，也不要求引入 GuiProbe 的 CMake 工程。�
 全局命名空间，不需要额外的命名空间前缀；平台、传输等内部实现类型仍位于 `guiprobe`
 命名空间。
 
-## 业务工程依赖
+## 二、业务工程依赖
 
 | 配置 | 依赖 |
 | --- | --- |
@@ -27,7 +27,7 @@ GuiProbe 的静态库或 DLL，也不要求引入 GuiProbe 的 CMake 工程。�
 如果直接从本仓库取用 CMake 目标，可以使用 `guiprobe.runtime`（完整运行时）和
 `guiprobe.client`（客户端）；复制到其它工程时只需按照上表配置包含路径与链接库。
 
-## 单头文件形式
+## 三、单头文件形式
 
 在仓库根目录执行：
 
@@ -54,7 +54,7 @@ cmake "-Damalgamate_entry=source/interface/guiprobe/runtime_visualizer.h" `
 头文件后需要重新运行脚本生成，不要直接修改生成文件。单独的 `runtime_visualizer.h`
 会保留所有 `.inl` 文件与相对路径，因此两条交付路径可以并存。
 
-## 最小接入步骤
+## 四、最小接入步骤
 
 1. 复制 `source/interface/guiprobe/`，保留其中的 `.inl` 文件与相对目录。
 2. 保留原有渲染后端和输入处理，在 `register_initialize`、`register_render`、
@@ -95,7 +95,7 @@ if (!visualizer.initialize(runtime_visualizer::surface_mode::window, true))
 `initialize` 在 `sync_wait=true` 时等待内部初始化结束并返回结果；异步启动时它只返回
 启动结果，后续失败通过 spdlog 记录日志。当前没有 `wait_ready`、`failure` 一类查询接口。
 
-## 回调与线程约定
+## 五、回调与线程约定
 
 - `register_initialize`、`register_resize`、`register_render`、`register_destroy`、
   `register_frame_ready`、`register_close` 在渲染线程同步执行。`register_render` 收到的
@@ -103,10 +103,9 @@ if (!visualizer.initialize(runtime_visualizer::surface_mode::window, true))
 - `register_close` 用于独立窗口：事件线程把关闭决定交给渲染线程执行回调，返回 `true`
   允许关闭，返回 `false` 取消；未注册时默认允许。`register_cursor_shape` 是纹理模式的
   宿主光标通知，目前纹理模式未实现，回调不会被调用。
-- 当前实现中的输入回调——`register_mouse_button`、`register_cursor_pos`、
-  `register_cursor_enter`、`register_scroll`、`register_key`、`register_char`、
-  `register_focus`、`register_drop`——以及 `post_*` 投递的任务仍在事件线程执行；设计稿中
-  “输入回调统一在渲染线程”的目标尚未完成，后续再迁移。
+- 输入回调——`register_mouse_button`、`register_cursor_pos`、`register_cursor_enter`、
+  `register_scroll`、`register_key`、`register_char`、`register_focus`、`register_drop`——
+  以及 `post_*` 投递的任务在事件线程执行，与设计文档的线程分工一致。
 - 鼠标按钮编号 0/1/2 分别表示左/右/中键，动作 1 表示按下、0 表示释放，修饰键位与
   GLFW 一致；滚轮回调参数为 `(dx, dy, mods)`，键盘回调为
   `(key, scancode, action, mods)`，字符回调使用 Unicode 码点。探针点击复用同一组输入
@@ -120,7 +119,7 @@ if (!visualizer.initialize(runtime_visualizer::surface_mode::window, true))
 - 回调在初始化前注册，捕获对象需要活到 `destroy()` 完成。不要在回调中析构
   `runtime_visualizer`；从运行时线程调用 `destroy()` 只会请求停止。
 
-## 视图、尺寸与呈现
+## 六、视图、尺寸与呈现
 
 `set_rect(x, y, width, height)` 使用物理像素。嵌入模式下 `x`、`y` 相对父窗口客户区，
 独立窗口下使用屏幕坐标，离屏模式忽略位置。宽高就是渲染区域尺寸，FBO 始终覆盖完整
@@ -130,7 +129,7 @@ if (!visualizer.initialize(runtime_visualizer::surface_mode::window, true))
 `initialize` 会返回 `false`。离屏模式不要求父窗口、不呈现、不抢焦点，仍然运行相同的
 消息泵、渲染回调和探针逻辑。
 
-## 探针配置
+## 七、探针配置
 
 ```cpp
 struct probe_options
@@ -145,7 +144,7 @@ struct probe_options
 `allow_shutdown` 默认为 `false`，真实业务实例默认不开放远程关闭；只有显式打开后，
 `hello` 才会声明 `shutdown` 操作。
 
-## 关闭探针
+## 八、关闭探针
 
 在整个宿主目标（包括所有翻译单元）上定义 `GUIPROBE_ENABLE=0`。此时：
 
@@ -156,7 +155,7 @@ struct probe_options
 不能在同一进程的不同翻译单元中混用 `GUIPROBE_ENABLE=0/1`。不要为了关闭探针而引入
 `client.h`；客户端只属于调试端。
 
-## 已验证行为
+## 九、已验证行为
 
 测试中的独立翻译单元用例让两个 `.cpp` 同时包含入口并分别验证：
 

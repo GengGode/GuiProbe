@@ -1,12 +1,15 @@
 # runtime_visualizer 接口设计
 
-这是通用渲染运行时的设计稿，参考实现位于 `tests/reference_runtime/runtime_visualizer.h`。
+这是通用渲染运行时的设计文档，参考实现位于 `tests/reference_runtime/runtime_visualizer.h`。
 目标是用同一套接口支持独立窗口、嵌入式子窗口、共享纹理和纯后台离屏。
 
-参考实现已完整落地三种 `surface_mode` 与第 4 节的帧槽协议。输入回调在事件线程执行，
-渲染回调在渲染线程执行，线程分工见第 1 节。
+参考实现已完整落地三种 `surface_mode` 与第四节的帧槽协议。输入回调在事件线程执行，
+渲染回调在渲染线程执行，线程分工见第一节。
 
-## 1. 线程与输入分发
+本文档以参考实现的行为为准；`source/interface/guiprobe/runtime_visualizer.h` 的当前支持
+范围和实现差异见[窗口接入指南](header_only_visualizer.md)。
+
+## 一、线程与输入分发
 
 **三种模式统一采用「事件线程 + 渲染线程」双线程骨架，线程分工固定，不随模式改变。**
 
@@ -23,9 +26,9 @@
 3. 仅在业务允许时合并连续移动事件，不能跨越按下、释放、滚轮等事件合并。自由画笔等依赖完整轨迹的操作保留全部采样。
 4. `register_close` 是异步关闭决策：事件线程收到关闭请求时执行回调，返回真允许关闭、假取消，默认允许。
 
-## 2. 建议的头文件声明
+## 二、建议的头文件声明
 
-公开声明只依赖标准库。原生窗口、OpenGL 加载器、TBB 队列、`std::latch` 及日志均放在实现部分。以下是 `runtime_visualizer.h` 的声明部分，不含实现。
+公开声明只依赖标准库。原生窗口、OpenGL 加载器、TBB 队列、`std::latch` 及日志均放在实现部分。以下是参考实现的声明部分，不含实现。
 
 ```cpp
 #pragma once
@@ -33,30 +36,31 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 
 struct runtime_visualizer
 {
     // 初始化时选定，运行中不切换
     enum class surface_mode
     {
-        window,     // 独立窗口或嵌入式子窗口
-        texture,    // 宿主上下文共享的离屏纹理
-        offscreen   // 隐藏窗口载体，仅渲染到内部 FBO
+        window,   // 独立窗口或嵌入式子窗口
+        texture,  // 宿主上下文共享的离屏纹理
+        offscreen // 隐藏窗口载体，仅渲染到内部 FBO
     };
 
     enum class cursor_shape
     {
-        arrow,          // 默认箭头
-        text_input,     // 文本输入
-        crosshair,      // 十字
-        hand,           // 手形
-        resize_all,     // 全方向移动
-        resize_ns,      // 上下缩放
-        resize_ew,      // 左右缩放
-        resize_nesw,    // 右上左下缩放
-        resize_nwse,    // 左上右下缩放
-        not_allowed,    // 禁止
-        hidden          // 隐藏
+        arrow,       // 默认箭头
+        text_input,  // 文本输入
+        crosshair,   // 十字
+        hand,        // 手形
+        resize_all,  // 全方向移动
+        resize_ns,   // 上下缩放
+        resize_ew,   // 左右缩放
+        resize_nesw, // 右上左下缩放
+        resize_nwse, // 左上右下缩放
+        not_allowed, // 禁止
+        hidden       // 隐藏
     };
 
     // 只在本实例的渲染上下文中使用，不假定默认帧缓冲为渲染目标
@@ -65,6 +69,13 @@ struct runtime_visualizer
         unsigned int framebuffer = 0;
         int width = 0;
         int height = 0;
+    };
+
+    struct probe_options
+    {
+        std::string application;
+        std::string surface = "main";
+        bool allow_shutdown = false;
     };
 
     runtime_visualizer();
@@ -158,21 +169,18 @@ struct runtime_visualizer
     // 按键、鼠标按钮、动作和修饰键取值与 GLFW 一致，不依赖 GLFW
     // 动作：0 释放，1 按下，2 重复；鼠标：0 左键，1 右键，2 中键
 
-    void register_mouse_button(
-        std::function<void(int button, int action, double x, double y, int mods)> func);
+    void register_mouse_button(std::function<void(int button, int action, double x, double y, int mods)> func);
     void register_cursor_pos(std::function<void(double x, double y)> func);
     void register_cursor_enter(std::function<void(bool entered)> func);
     void register_scroll(std::function<void(double dx, double dy, int mods)> func);
-    void register_key(
-        std::function<void(int key, int scancode, int action, int mods)> func);
+    void register_key(std::function<void(int key, int scancode, int action, int mods)> func);
 
     // 字符为 Unicode 码点
     void register_char(std::function<void(unsigned int codepoint)> func);
     void register_focus(std::function<void(bool focused)> func);
 
     // 路径使用 UTF-8，指针仅在回调期间有效
-    void register_drop(
-        std::function<void(int count, const char* const* paths, double x, double y)> func);
+    void register_drop(std::function<void(int count, const char* const* paths, double x, double y)> func);
 
     // ---- 输入投递 ----
     // 所有模式均支持任意线程异步投递，纹理/离屏模式由宿主转发
@@ -218,8 +226,7 @@ struct runtime_visualizer
         static bool supported(std::uint64_t* address) noexcept;
 
         // 原子取得并占用最新帧，失败时不修改输出参数
-        static bool acquire(std::uint64_t* address, unsigned int& texture,
-                            int& width, int& height);
+        static bool acquire(std::uint64_t* address, unsigned int& texture, int& width, int& height);
 
         // 每次成功取得后恰好归还一次，调用前须确认 GPU 已用完纹理
         static void release(std::uint64_t* address);
@@ -230,13 +237,27 @@ struct runtime_visualizer
     // 地址在对象析构前稳定；宿主只通过上述工具取得和归还帧
     std::uint64_t* frame_slot_address() const;
 
+    // ---- 运行时探针 ----
+
+    // 在 initialize 之前开启本机探针；只支持 main 表面。
+    void enable_probe(probe_options options);
+
+    // 渲染完成后同步读取 UTF-8 JSON 对象字符串。
+    void register_probe_state(std::function<std::string()> func);
+
+    // 返回最后一次点击命中的业务路径，空字符串表示确认未命中。
+    void register_click_result(std::function<std::string()> func);
+
 private:
     struct impl_t;
     std::unique_ptr<impl_t> impl;
 };
 ```
 
-## 3. 使用约定
+其中 `probe_options`、`enable_probe`、`register_probe_state` 和 `register_click_result` 是
+GuiProbe 的探针扩展，语义见[窗口接入指南](header_only_visualizer.md)。
+
+## 三、使用约定
 
 ### 初始化与退出
 
@@ -283,12 +304,12 @@ preview.set_visible(true);
 if (preview.initialize(runtime_visualizer::surface_mode::texture, true))
 {
     auto* slot = preview.frame_slot_address();
-    // 宿主将输入坐标换算到纹理像素，显示时按第 4 节取得和归还帧
+    // 宿主将输入坐标换算到纹理像素，显示时按第四节取得和归还帧
     preview.post_cursor_pos(100.0, 200.0);
 }
 ```
 
-## 4. 共享纹理：单个 `uint64_t` 发布与占用协议
+## 四、共享纹理：单个 `uint64_t` 发布与占用协议
 
 适用于单生产者、单消费者，消费者同时最多持有一帧。`frame_slot_address()` 指向唯一的共享变量，`frame_slot` 只是静态工具。宿主不需要知道缓冲区编号或数量。生产者可以复用纹理池，也可以每帧创建新纹理，不要求三缓冲或固定轮换顺序。
 

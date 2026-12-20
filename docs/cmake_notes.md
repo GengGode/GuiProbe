@@ -176,7 +176,7 @@ cmake "-Damalgamate_entry=source/interface/guiprobe/runtime_visualizer.h" `
 3. 设置 overlay 环境变量后再配置，确认仍然跳过；
 4. 在没有 `VCPKG_ROOT` 的临时工程中 include 该脚本，确认不报错并跳过 vcpkg 设置；
 5. 删除 `build` 目录后配置，确认能从干净状态重新安装和构建；
-6. 运行完整构建和测试（当前为 12 项）。
+6. 运行完整构建和测试。
 7. 构建 `guiprobe_single_header` 目标，确认生成 `build/win-x64-debug/generated/guiprobe.h`
    且 `single_header`、`single_header_off` 测试通过。
 

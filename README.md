@@ -169,7 +169,7 @@ cmake "-Damalgamate_entry=source/interface/guiprobe/runtime_visualizer.h" `
 - [架构与本机传输层设计](docs/architecture.md)
 - [runtime_visualizer 接口设计](docs/runtime_visualizer.md)
 - [窗口接入指南](docs/header_only_visualizer.md)
-- [本地协议](docs/protocol.md)
+- [本机协议](docs/protocol.md)
 - [命令行与产物](docs/cli.md)
 
 ## 当前范围
@@ -180,8 +180,8 @@ cmake "-Damalgamate_entry=source/interface/guiprobe/runtime_visualizer.h" `
 `probe_options::allow_shutdown`。
 
 当前实现按上述接口声明完成了窗口、嵌入和离屏模式的调用方式迁移；`surface_mode::texture`
-共享纹理模式暂时只保留接口，初始化返回 `false`。输入回调和 `post_*` 最终分发目前仍在
-事件线程执行，尚未迁移到设计文档要求的渲染线程，后续会单独处理。
+共享纹理模式暂时只保留接口，初始化返回 `false`。输入回调和 `post_*` 在事件线程执行，
+与设计文档的线程分工一致。
 
 ## 说明
 
