@@ -1,4 +1,4 @@
-// 由 runtime_visualizer.md 第 2 节声明与 runtime_visualizer_impl.md 的全部 C++ 代码块组合生成
+// 通用渲染运行时的参考实现，公开接口见 docs/runtime_visualizer.md 第二节
 
 #pragma once
 
