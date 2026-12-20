@@ -1819,7 +1819,7 @@ struct runtime_visualizer::impl_t
 
     void frame()
     {
-        if (!visible || !cb.draw)
+        if (!visible)
             return;
         if (width > max_extent || height > max_extent)
         {
@@ -1836,7 +1836,8 @@ struct runtime_visualizer::impl_t
         glDepthMask(GL_TRUE);
         glClearColor(0, 0, 0, 1);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        cb.draw(target);
+        if (cb.draw)
+            cb.draw(target);
         if (!live)
             return;
         glBindFramebuffer(GL_FRAMEBUFFER, out.fbo);
