@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 
 struct runtime_visualizer
 {
@@ -37,6 +38,13 @@ struct runtime_visualizer
         unsigned int framebuffer = 0;
         int width = 0;
         int height = 0;
+    };
+
+    struct probe_options
+    {
+        std::string application;
+        std::string surface = "main";
+        bool allow_shutdown = false;
     };
 
     runtime_visualizer();
@@ -197,6 +205,17 @@ struct runtime_visualizer
     // 位 0~31 为纹理名，32~46 为宽，47~61 为高，62~63 为消费状态
     // 地址在对象析构前稳定；宿主只通过上述工具取得和归还帧
     std::uint64_t* frame_slot_address() const;
+
+    // ---- 运行时探针 ----
+
+    // 在 initialize 之前开启本机探针；只支持 main 表面。
+    void enable_probe(probe_options options);
+
+    // 渲染完成后同步读取 UTF-8 JSON 对象字符串。
+    void register_probe_state(std::function<std::string()> func);
+
+    // 返回最后一次点击命中的业务路径，空字符串表示确认未命中。
+    void register_click_result(std::function<std::string()> func);
 
 private:
     struct impl_t;
