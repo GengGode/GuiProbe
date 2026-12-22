@@ -1445,6 +1445,8 @@ struct platform_detail
 #endif
 };
 
+#include "runtime_probe.h"
+
 struct frame_image
 {
     GLuint fbo = 0, color = 0, depth = 0;
@@ -1691,6 +1693,12 @@ struct runtime_visualizer::impl_t
     frame_store frames;
     platform_detail platform;
 
+#if PROBE_ENABLED
+    probe_detail probe;
+    std::atomic<int> client_width{ 0 };
+    std::atomic<int> client_height{ 0 };
+#endif
+
     explicit impl_t()
     {
         platform.on_size = [this](int width, int height, bool show) { update_size(width, height, show); };
@@ -1713,6 +1721,65 @@ struct runtime_visualizer::impl_t
             });
             platform.wake_event();
         };
+#if PROBE_ENABLED
+        probe.on_query = [this] {
+            rvprobe::probe_state state;
+            state.frame = probe.frame_number();
+            state.width = client_width.load(std::memory_order_acquire);
+            state.height = client_height.load(std::memory_order_acquire);
+            state.scale = dpi.load(std::memory_order_relaxed);
+            state.mouse = static_cast<bool>(cb.button);
+            state.running = live.load(std::memory_order_relaxed);
+            state.mode = platform.mode == surface_mode::window ? "window" : platform.mode == surface_mode::texture ? "texture" : "offscreen";
+            return state;
+        };
+        probe.on_redraw = [this] { wake(); };
+        probe.on_resize = [this](const std::shared_ptr<rvprobe::resize_job>& job) {
+            event_queue.push([this, job] {
+                platform.state.w = job->width;
+                platform.state.h = job->height;
+                platform.apply_rect();
+                render_queue.push([this, job] {
+                    job->width = client_width.load(std::memory_order_acquire);
+                    job->height = client_height.load(std::memory_order_acquire);
+                    rvprobe::finish(job->finished);
+                });
+                wake();
+            });
+            platform.wake_event();
+        };
+        probe.on_click = [this](const std::shared_ptr<rvprobe::click_job>& job) {
+            event_queue.push([this, job] {
+                mouse_x = job->x;
+                mouse_y = job->y;
+                if (cb.motion)
+                    cb.motion(job->x, job->y);
+                buttons[0] = true;
+                if (cb.button)
+                    cb.button(0, 1, job->x, job->y, 0);
+                if (buttons.erase(0) && cb.button)
+                    cb.button(0, 0, job->x, job->y, 0);
+                wake();
+                render_queue.push([this, job] {
+                    try
+                    {
+                        if (job->result_provider && !job->result_provider(*job))
+                            job->ok = false;
+                    }
+                    catch (...)
+                    {
+                        job->ok = false;
+                    }
+                    if (!job->ok && job->error.empty())
+                        job->error = "the click result callback failed";
+                    rvprobe::finish(job->finished);
+                });
+                wake();
+            });
+            platform.wake_event();
+        };
+        probe.on_stop = [this] { stop(); };
+#endif
     }
 
     static void require(bool ok, const char* message)
@@ -1748,6 +1815,10 @@ struct runtime_visualizer::impl_t
     {
         render_queue.push([this, w, h, show] {
             visible = show && w > 0 && h > 0;
+#if PROBE_ENABLED
+            client_width.store(std::max(w, 0), std::memory_order_release);
+            client_height.store(std::max(h, 0), std::memory_order_release);
+#endif
             if (width == w && height == h)
                 return;
             width = w;
@@ -1835,14 +1906,14 @@ struct runtime_visualizer::impl_t
             max_extent = std::min(max_extent, int(frame_slot::size_mask));
     }
 
-    void frame()
+    bool frame()
     {
         if (!visible)
-            return;
+            return false;
         if (width > max_extent || height > max_extent)
         {
             SPDLOG_ERROR("渲染尺寸 {}×{} 超出上限 {}", width, height, max_extent);
-            return;
+            return false;
         }
         platform.pace();
         frame_image& out = acquire_frame(width, height);
@@ -1857,12 +1928,13 @@ struct runtime_visualizer::impl_t
         if (cb.draw)
             cb.draw(target);
         if (!live)
-            return;
+            return false;
         glBindFramebuffer(GL_FRAMEBUFFER, out.fbo);
         glDisable(GL_SCISSOR_TEST);
         present(out);
         if (cb.ready)
             cb.ready();
+        return true;
     }
 
     void request_redraw()
@@ -2001,9 +2073,12 @@ struct runtime_visualizer::impl_t
                     f();
             if (!live)
                 break;
-            frame();
+            const bool drawn = frame();
             if (!live)
                 break;
+#if PROBE_ENABLED
+            probe.frame_attempt(drawn, visible, width, height, target.framebuffer);
+#endif
             if (continuous.load(std::memory_order_acquire) && can_render())
                 wake();
         }
@@ -2032,6 +2107,9 @@ struct runtime_visualizer::impl_t
                 while (render_queue.try_pop(f))
                     if (f)
                         f();
+#if PROBE_ENABLED
+                probe.start();
+#endif
                 complete(live.load());
                 render_loop();
             }
@@ -2105,6 +2183,9 @@ struct runtime_visualizer::impl_t
         complete(false);
         if (renderer.joinable())
             renderer.join();
+#if PROBE_ENABLED
+        probe.stop();
+#endif
         platform.dispose();
     }
 
@@ -2168,6 +2249,18 @@ struct runtime_visualizer::impl_t
         render_queue.clear();
         event_queue.clear();
     }
+
+#if PROBE_ENABLED
+    void enable_probe(probe_options options)
+    {
+        std::lock_guard lock(setup);
+        if (started || options.application.empty() || options.surface != "main")
+            throw std::invalid_argument("enable_probe 需要在 initialize 之前调用，并指定应用名和 main 表面");
+        probe.enable(std::move(options));
+    }
+    void register_probe_state(std::function<std::string()> function) { probe.register_state(std::move(function)); }
+    void register_probe_result(std::function<std::string()> function) { probe.register_click(std::move(function)); }
+#endif
 };
 
 inline runtime_visualizer::runtime_visualizer() : impl(std::make_unique<impl_t>()) {}
@@ -2393,6 +2486,30 @@ inline void runtime_visualizer::register_focus(std::function<void(bool)> f)
 inline void runtime_visualizer::register_drop(std::function<void(int, const char* const*, double, double)> f)
 {
     impl->cb.drop = std::move(f);
+}
+inline void runtime_visualizer::enable_probe(probe_options options)
+{
+#if PROBE_ENABLED
+    impl->enable_probe(std::move(options));
+#else
+    (void)options;
+#endif
+}
+inline void runtime_visualizer::register_probe_state(std::function<std::string()> function)
+{
+#if PROBE_ENABLED
+    impl->register_probe_state(std::move(function));
+#else
+    (void)function;
+#endif
+}
+inline void runtime_visualizer::register_click_result(std::function<std::string()> function)
+{
+#if PROBE_ENABLED
+    impl->register_probe_result(std::move(function));
+#else
+    (void)function;
+#endif
 }
 
 inline void runtime_visualizer::post_mouse_button(int b, int action, double x, double y, int mods)

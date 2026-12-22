@@ -74,6 +74,8 @@ inline client::reply client::request(const std::string& action, const json::valu
     if (action != "capture" || !result.json.contains("ok") || !result.json.at("ok").is_boolean()
         || !result.json.at("ok").as_boolean())
         return result;
+    if (result.json.contains("updated") && result.json.at("updated").is_boolean() && !result.json.at("updated").as_boolean())
+        return result;
     if (!result.json.contains("image") || !result.json.at("image").is_object())
         throw std::runtime_error("capture response is missing image metadata");
     const auto& image = result.json.at("image");

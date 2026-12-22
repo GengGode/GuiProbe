@@ -75,8 +75,27 @@ set_tests_properties(single_header_off PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30
 
 add_executable(reference_runtime_test reference_runtime.cpp)
 set_cxx_compile_options(reference_runtime_test)
-target_link_libraries(reference_runtime_test PRIVATE guiprobe.interface glad::glad opengl32 user32 gdi32 shell32 dwmapi)
+target_link_libraries(reference_runtime_test PRIVATE guiprobe.interface meojson::meojson PNG::PNG ZLIB::ZLIB glad::glad opengl32 user32 gdi32 shell32 dwmapi)
 foreach(reference_runtime_mode window embedded texture offscreen async)
     add_test(NAME reference_${reference_runtime_mode} COMMAND reference_runtime_test ${reference_runtime_mode})
     set_tests_properties(reference_${reference_runtime_mode} PROPERTIES TIMEOUT 90)
 endforeach()
+
+add_executable(reference_probe_test reference_probe.cpp)
+set_cxx_compile_options(reference_probe_test)
+target_link_libraries(reference_probe_test PRIVATE guiprobe.client PNG::PNG ZLIB::ZLIB glad::glad opengl32 user32 gdi32 shell32 dwmapi)
+add_test(NAME reference_probe COMMAND reference_probe_test)
+set_tests_properties(reference_probe PROPERTIES TIMEOUT 90
+    ENVIRONMENT "GUIPROBE_REGISTRY_DIR=${CMAKE_CURRENT_BINARY_DIR}/reference-probe-registry")
+add_test(NAME reference_probe_window COMMAND reference_probe_test window)
+set_tests_properties(reference_probe_window PROPERTIES TIMEOUT 90
+    ENVIRONMENT "GUIPROBE_REGISTRY_DIR=${CMAKE_CURRENT_BINARY_DIR}/reference-probe-window-registry")
+add_test(NAME reference_probe_texture COMMAND reference_probe_test texture)
+set_tests_properties(reference_probe_texture PROPERTIES TIMEOUT 90
+    ENVIRONMENT "GUIPROBE_REGISTRY_DIR=${CMAKE_CURRENT_BINARY_DIR}/reference-probe-texture-registry")
+add_test(NAME reference_probe_hidden COMMAND reference_probe_test hidden)
+set_tests_properties(reference_probe_hidden PROPERTIES TIMEOUT 90
+    ENVIRONMENT "GUIPROBE_REGISTRY_DIR=${CMAKE_CURRENT_BINARY_DIR}/reference-probe-hidden-registry")
+add_test(NAME reference_probe_isolation COMMAND reference_probe_test isolation)
+set_tests_properties(reference_probe_isolation PROPERTIES TIMEOUT 90
+    ENVIRONMENT "GUIPROBE_REGISTRY_DIR=${CMAKE_CURRENT_BINARY_DIR}/reference-probe-isolation-registry")
