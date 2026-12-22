@@ -254,7 +254,6 @@ void test_window()
     std::atomic<int> frame_calls{0};
     std::atomic<int> resize_calls{0};
     std::atomic<int> fini_calls{0};
-    std::atomic<int> close_calls{0};
     std::atomic<int> resize_w{0};
     std::atomic<int> resize_h{0};
     std::atomic<int> target_w{0};
@@ -275,7 +274,6 @@ void test_window()
     std::atomic<int> last_key_action{-1};
     std::atomic<int> last_codepoint{-1};
     std::atomic<int> last_focus{-1};
-    std::atomic<bool> close_allowed{false};
 
     rv.register_initialize([&] {
         ++init_calls;
@@ -299,10 +297,6 @@ void test_window()
     });
     rv.register_frame_ready([&] { ++frame_calls; });
     rv.register_destroy([&] { ++fini_calls; });
-    rv.register_close([&] {
-        ++close_calls;
-        return close_allowed.load();
-    });
     rv.register_mouse_button([&](int, int action, double, double, int) {
         ++button_calls;
         last_button_action = action;
@@ -418,13 +412,6 @@ void test_window()
 
     const HWND window = static_cast<HWND>(rv.native_window());
     REQUIRE(window != nullptr);
-    close_allowed.store(false);
-    const int close_before = close_calls.load();
-    PostMessageW(window, WM_CLOSE, 0, 0);
-    REQUIRE(wait_until([&] { return close_calls.load() > close_before; }));
-    REQUIRE(rv.running());
-    std::this_thread::sleep_for(200ms);
-    close_allowed.store(true);
     PostMessageW(window, WM_CLOSE, 0, 0);
     REQUIRE(wait_until([&] { return !rv.running(); }));
     rv.wait_exit();

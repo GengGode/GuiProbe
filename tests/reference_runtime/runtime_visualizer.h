@@ -126,9 +126,6 @@ struct runtime_visualizer
     // 渲染尺寸已由内部更新，回调仅作通知
     void register_resize(std::function<void(int width, int height)> func);
 
-    // 仅独立窗口：在事件线程执行，返回真允许关闭，返回假取消，默认允许
-    void register_close(std::function<bool()> func);
-
     // 在事件线程执行，通知宿主更新光标
     void register_cursor_shape(std::function<void(cursor_shape shape)> func);
 
@@ -1624,8 +1621,8 @@ struct runtime_visualizer::impl_t
         std::function<void()> init, fini, ready;
         std::function<void(const frame_target&)> draw;
         std::function<void(int, int)> resize;
-        std::function<bool()> close;
         std::function<void(cursor_shape)> shape;
+
         std::function<void(int, int, double, double, int)> button;
         std::function<void(double, double)> motion;
         std::function<void(bool)> enter, focus;
@@ -1734,11 +1731,6 @@ struct runtime_visualizer::impl_t
         if (platform.state.parent || closing)
             return;
         closing = true;
-        if (cb.close && !cb.close())
-        {
-            closing = false;
-            return;
-        }
         stop();
     }
 
@@ -2290,10 +2282,6 @@ inline void runtime_visualizer::register_frame_ready(std::function<void()> f)
 inline void runtime_visualizer::register_resize(std::function<void(int, int)> f)
 {
     impl->cb.resize = std::move(f);
-}
-inline void runtime_visualizer::register_close(std::function<bool()> f)
-{
-    impl->cb.close = std::move(f);
 }
 inline void runtime_visualizer::register_cursor_shape(std::function<void(cursor_shape)> f)
 {
