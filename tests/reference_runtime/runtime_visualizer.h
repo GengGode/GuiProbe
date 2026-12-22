@@ -116,7 +116,9 @@ struct runtime_visualizer
     void execture_render(std::function<void()> func);
 
     // ---- 生命周期与渲染回调 ----
-    // 所有回调在初始化前注册
+    // 所有回调在初始化前注册，运行中不得再注册
+    // 同一类回调可注册多个，按注册顺序依次调用；空函数忽略
+    // 回调异常会跳过本次剩余的同类型回调并停止运行时；destroy 回调的异常仅记录日志
     // initialize/render/destroy/resize/frame_ready 在渲染线程执行
 
     // 上下文及内部资源就绪后调用
@@ -1624,20 +1626,42 @@ struct runtime_visualizer::impl_t
     // =====================================================================
     // 回调
     // =====================================================================
+    // 同类回调按注册顺序全部调用；参数以左值传给每个回调，避免多播时被提前移走
+    // 注册仅在初始化前进行，运行期只读，无需加锁
+
     struct callbacks
     {
-        std::function<void()> init, fini, ready;
-        std::function<void(const frame_target&)> draw;
-        std::function<void(int, int)> resize;
-        std::function<void(cursor_shape)> shape;
+        template <class Fn> struct callback_queue
+        {
+            explicit operator bool() const noexcept { return !fns.empty(); }
+            callback_queue& operator=(std::function<Fn>&& f)
+            {
+                if (f)
+                    fns.emplace_back(std::move(f));
+                return *this;
+            }
+            template <class... Args> void operator()(Args&&... args) const
+            {
+                for (const auto& f : fns)
+                    f(args...);
+            }
 
-        std::function<void(int, int, double, double, int)> button;
-        std::function<void(double, double)> motion;
-        std::function<void(bool)> enter, focus;
-        std::function<void(double, double, int)> scroll;
-        std::function<void(int, int, int, int)> key;
-        std::function<void(unsigned int)> text;
-        std::function<void(int, const char* const*, double, double)> drop;
+        private:
+            std::vector<std::function<Fn>> fns;
+        };
+
+        callback_queue<void()> init, fini, ready;
+        callback_queue<void(const frame_target&)> draw;
+        callback_queue<void(int, int)> resize;
+        callback_queue<void(cursor_shape)> shape;
+
+        callback_queue<void(int, int, double, double, int)> button;
+        callback_queue<void(double, double)> motion;
+        callback_queue<void(bool)> enter, focus;
+        callback_queue<void(double, double, int)> scroll;
+        callback_queue<void(int, int, int, int)> key;
+        callback_queue<void(unsigned int)> text;
+        callback_queue<void(int, const char* const*, double, double)> drop;
     } cb;
 
     // =====================================================================
