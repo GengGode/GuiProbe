@@ -96,16 +96,24 @@ struct runtime_visualizer
     void set_continuous_render(bool auto_render);
 
     // ---- 任务与重绘 ----
-    // 以下接口可从任意线程调用
+    // 以下接口可从任意线程调用；同步执行接口不能在目标线程内调用
 
     // 多次请求可合并，立即请求一帧
     void request_redraw();
 
-    // 在事件线程执行，不用于耗时工作
+    // 投递到事件线程执行，不等待；不用于耗时工作
     void enqueue_event(std::function<void()> func);
 
-    // 投递任务并唤醒渲染线程
+    // 投递到渲染线程，在下一次绘制前执行，不等待
     void enqueue_render(std::function<void()> func);
+
+    // 在事件线程同步执行并等待完成；不能在事件线程内调用
+    // 运行中调用；未运行或空函数直接跳过，回调异常会传播到调用线程
+    void execture_event(std::function<void()> func);
+
+    // 在渲染线程同步执行并等待完成；不能在渲染线程内调用
+    // 运行中调用；未运行或空函数直接跳过，回调异常会传播到调用线程
+    void execture_render(std::function<void()> func);
 
     // ---- 生命周期与渲染回调 ----
     // 所有回调在初始化前注册
@@ -2261,7 +2269,50 @@ inline void runtime_visualizer::enqueue_render(std::function<void()> f)
     impl->render_queue.push(std::move(f));
     impl->wake();
 }
-
+inline void runtime_visualizer::execture_event(std::function<void()> f)
+{
+    if (!f || !impl->live)
+        return;
+    std::latch done(1);
+    std::exception_ptr error;
+    impl->event_queue.push([&done, &error, f = std::move(f)] {
+        try
+        {
+            f();
+        }
+        catch (...)
+        {
+            error = std::current_exception();
+        }
+        done.count_down();
+    });
+    impl->platform.wake_event();
+    done.wait();
+    if (error)
+        std::rethrow_exception(std::move(error));
+}
+inline void runtime_visualizer::execture_render(std::function<void()> f)
+{
+    if (!f || !impl->live)
+        return;
+    std::latch done(1);
+    std::exception_ptr error;
+    impl->render_queue.push([&done, &error, f = std::move(f)] {
+        try
+        {
+            f();
+        }
+        catch (...)
+        {
+            error = std::current_exception();
+        }
+        done.count_down();
+    });
+    impl->wake();
+    done.wait();
+    if (error)
+        std::rethrow_exception(std::move(error));
+}
 // 回调类型与内部存储使用同一个定义，注册阶段不跨线程写入
 inline void runtime_visualizer::register_initialize(std::function<void()> f)
 {

@@ -13,8 +13,8 @@
 
 **三种模式统一采用「事件线程 + 渲染线程」双线程骨架，线程分工固定，不随模式改变。**
 
-- **事件线程**（`event_main`）：三种模式都创建。创建载体窗口（可见窗口 / 隐藏窗口 / 消息窗口 / PBuffer），运行消息泵；`post_*` 投递的输入和 `enqueue_event` 的任务都在此执行。输入回调（鼠标、键盘、滚轮、字符、焦点、拖放）以及 `register_close`、`register_cursor_shape` 均在事件线程执行。
-- **渲染线程**（`render_main`）：持有 OpenGL 上下文，执行 `register_initialize` / `register_resize` / `register_render` / `register_destroy` / `register_frame_ready`；把场景绘制到内部 FBO，再按模式交换缓冲、发布纹理或保留在 FBO。
+- **事件线程**（`event_main`）：三种模式都创建。创建载体窗口（可见窗口 / 隐藏窗口 / 消息窗口 / PBuffer），运行消息泵；`post_*` 投递的输入以及 `enqueue_event` / `execture_event` 的任务都在此执行。输入回调（鼠标、键盘、滚轮、字符、焦点、拖放）以及 `register_cursor_shape` 均在事件线程执行。
+- **渲染线程**（`render_main`）：持有 OpenGL 上下文，执行 `register_initialize` / `register_resize` / `register_render` / `register_destroy` / `register_frame_ready` 以及 `enqueue_render` / `execture_render` 的任务；把场景绘制到内部 FBO，再按模式交换缓冲、发布纹理或保留在 FBO。
 - **纹理模式的差异只在启动**：宿主调用线程需已绑定宿主 OpenGL 上下文，`initialize` 时由 `prepare_texture_host` 读取宿主上下文并创建共享上下文；之后与窗口模式走同一套双线程骨架。
 
 输入回调在事件线程执行，回调内通常触发重绘（内部 `wake()`），渲染线程在下一帧绘制。业务若要在渲染线程处理输入，应在输入回调里通过 `enqueue_render` 投递，避免跨线程直接读写渲染状态。耗时工作（文件读取、解压等）应放到工作线程，只把准备好的数据交给渲染线程。
@@ -24,7 +24,7 @@
 1. 原生输入和 `post_*` 走相同的队列。`post_*` 只投递内部事件，不移动系统鼠标或改变系统焦点。多窗口联动时，转发方须避免循环转发。输入到达时唤醒渲染线程重绘，隐藏时仍处理任务和必要的状态清理。
 2. 按下和释放要配对。例如工具收到按下，拖动中即使焦点转移，工具仍要收到对应的释放或取消。丢失焦点或鼠标捕获时清理按下状态，避免拖拽卡住。
 3. 仅在业务允许时合并连续移动事件，不能跨越按下、释放、滚轮等事件合并。自由画笔等依赖完整轨迹的操作保留全部采样。
-4. `register_close` 是异步关闭决策：事件线程收到关闭请求时执行回调，返回真允许关闭、假取消，默认允许。
+4. 独立窗口收到关闭请求时直接停止运行时；嵌入式子窗口忽略关闭请求，由宿主销毁父窗口或调用 `destroy()`。不提供关闭回调。
 
 ## 二、建议的头文件声明
 
@@ -127,16 +127,24 @@ struct runtime_visualizer
     void set_continuous_render(bool auto_render);
 
     // ---- 任务与重绘 ----
-    // 以下接口可从任意线程调用
+    // 以下接口可从任意线程调用；同步执行接口不能在目标线程内调用
 
     // 多次请求可合并，立即请求一帧
     void request_redraw();
 
-    // 在事件线程执行，不用于耗时工作
+    // 投递到事件线程执行，不等待；不用于耗时工作
     void enqueue_event(std::function<void()> func);
 
-    // 投递任务并唤醒渲染线程
+    // 投递到渲染线程，在下一次绘制前执行，不等待
     void enqueue_render(std::function<void()> func);
+
+    // 在事件线程同步执行并等待完成；不能在事件线程内调用
+    // 运行中调用；未运行或空函数直接跳过，回调异常会传播到调用线程
+    void execture_event(std::function<void()> func);
+
+    // 在渲染线程同步执行并等待完成；不能在渲染线程内调用
+    // 运行中调用；未运行或空函数直接跳过，回调异常会传播到调用线程
+    void execture_render(std::function<void()> func);
 
     // ---- 生命周期与渲染回调 ----
     // 所有回调在初始化前注册
@@ -156,9 +164,6 @@ struct runtime_visualizer
 
     // 渲染尺寸已由内部更新，回调仅作通知
     void register_resize(std::function<void(int width, int height)> func);
-
-    // 仅独立窗口：在事件线程执行，返回真允许关闭，返回假取消，默认允许
-    void register_close(std::function<bool()> func);
 
     // 在事件线程执行，通知宿主更新光标
     void register_cursor_shape(std::function<void(cursor_shape shape)> func);
@@ -266,6 +271,13 @@ GuiProbe 的探针扩展，语义见[窗口接入指南](header_only_visualizer.
 - `sync_wait = false` 不等待渲染线程就绪。纹理模式仍须同步检查 `frame_slot::supported(&slot)` 并取得宿主当前上下文的共享信息；同步阶段失败直接返回 `false`。
 - 不在内部线程或回调中调用 `destroy()`、`wait_exit()` 或析构实例，避免等待自身。纹理模式下，宿主先停止取帧并归还已占用的帧。随后在宿主侧调用 `destroy()`，先停止渲染、释放 GL 资源，再由事件线程销毁窗口（如有）。宿主须在销毁父窗口或共享上下文之前完成这一步。
 - 实例一次性：`initialize` 成功后即使 `destroy` 也不能再次 `initialize`，需要复用请新建实例并重新注册回调。
+
+### 跨线程任务
+
+- `enqueue_event` / `enqueue_render` 只投递任务并立即返回；空函数忽略。任务分别在事件线程、渲染线程下一次绘制前执行。
+- `execture_event` / `execture_render` 同步执行任务并等待完成；不能在事件线程或渲染线程内调用对应接口，否则会等待自身。运行时未运行（初始化前或停止后）或函数为空时直接跳过。
+- 同步执行的回调异常由目标线程捕获并在调用线程重新抛出，目标线程继续运行。
+- 同步接口会阻塞调用线程。等待期间运行时必须保持运行，不能在 `destroy()` 或停止流程中并发调用；也不要在事件线程和渲染线程之间互相等待对方执行任务，避免死锁。
 
 ### 渲染与帧节奏
 

@@ -403,6 +403,51 @@ void test_window()
     REQUIRE(event_thread.load() != render_thread.load());
     REQUIRE(render_task_thread.load() == render_thread.load());
 
+    std::atomic<DWORD> execute_event_thread{0};
+    std::atomic<int> execute_event_value{0};
+    rv.execture_event([&] {
+        execute_event_thread = GetCurrentThreadId();
+        execute_event_value = 41;
+    });
+    REQUIRE(execute_event_thread.load() == event_thread.load());
+    REQUIRE(execute_event_value.load() == 41);
+
+    std::atomic<DWORD> execute_render_thread{0};
+    std::atomic<int> execute_render_value{0};
+    rv.execture_render([&] {
+        execute_render_thread = GetCurrentThreadId();
+        execute_render_value = 42;
+    });
+    REQUIRE(execute_render_thread.load() == render_thread.load());
+    REQUIRE(execute_render_value.load() == 42);
+
+    rv.execture_event({});
+    rv.execture_render({});
+
+    bool event_error = false;
+    try
+    {
+        rv.execture_event([] { throw std::runtime_error("execute event test"); });
+    }
+    catch (const std::runtime_error&)
+    {
+        event_error = true;
+    }
+    REQUIRE(event_error);
+    REQUIRE(rv.running());
+
+    bool render_error = false;
+    try
+    {
+        rv.execture_render([] { throw std::runtime_error("execute render test"); });
+    }
+    catch (const std::runtime_error&)
+    {
+        render_error = true;
+    }
+    REQUIRE(render_error);
+    REQUIRE(rv.running());
+
     REQUIRE(wait_until_frame_quiet(frame_calls));
     const int continuous_before = frame_calls.load();
     rv.set_continuous_render(true);
@@ -420,6 +465,11 @@ void test_window()
     rv.destroy();
     REQUIRE(!rv.running());
     REQUIRE(fini_calls.load() == 1);
+
+    bool executed = false;
+    rv.execture_event([&] { executed = true; });
+    rv.execture_render([&] { executed = true; });
+    REQUIRE(!executed);
 }
 
 void test_embedded()
