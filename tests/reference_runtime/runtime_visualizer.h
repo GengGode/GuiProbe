@@ -1738,49 +1738,29 @@ struct runtime_visualizer::impl_t
             return state;
         };
         probe.on_redraw = [this] { wake(); };
-        probe.on_resize = [this](const std::shared_ptr<rvprobe::resize_job>& job) {
-            event_queue.push([this, job] {
-                platform.state.w = job->width;
-                platform.state.h = job->height;
+        probe.on_resize = [this](int width, int height) {
+            rvprobe::resize_result result;
+            result.width = width;
+            result.height = height;
+            execture_event([this, width, height] {
+                platform.state.w = width;
+                platform.state.h = height;
                 platform.apply_rect();
-                render_queue.push([this, job] {
-                    job->width = client_width.load(std::memory_order_acquire);
-                    job->height = client_height.load(std::memory_order_acquire);
-                    rvprobe::finish(job->finished);
-                });
-                wake();
             });
-            platform.wake_event();
+            execture_render([this, &result] {
+                result.width = client_width.load(std::memory_order_acquire);
+                result.height = client_height.load(std::memory_order_acquire);
+            });
+            return result;
         };
-        probe.on_click = [this](const std::shared_ptr<rvprobe::click_job>& job) {
-            event_queue.push([this, job] {
-                mouse_x = job->x;
-                mouse_y = job->y;
-                if (cb.motion)
-                    cb.motion(job->x, job->y);
-                buttons[0] = true;
-                if (cb.button)
-                    cb.button(0, 1, job->x, job->y, 0);
-                if (buttons.erase(0) && cb.button)
-                    cb.button(0, 0, job->x, job->y, 0);
-                wake();
-                render_queue.push([this, job] {
-                    try
-                    {
-                        if (job->result_provider && !job->result_provider(*job))
-                            job->ok = false;
-                    }
-                    catch (...)
-                    {
-                        job->ok = false;
-                    }
-                    if (!job->ok && job->error.empty())
-                        job->error = "the click result callback failed";
-                    rvprobe::finish(job->finished);
-                });
-                wake();
-            });
-            platform.wake_event();
+        probe.on_click = [this](double x, double y) {
+            rvprobe::click_result result;
+            post_cursor_pos(x, y);
+            post_mouse_button(0, 1, x, y, 0);
+            post_mouse_button(0, 0, x, y, 0);
+            execture_event([] {});
+            execture_render([this, &result] { probe.read_click(result); });
+            return result;
         };
         probe.on_stop = [this] { stop(); };
 #endif
@@ -2254,6 +2234,52 @@ struct runtime_visualizer::impl_t
         event_queue.clear();
     }
 
+    void execture_event(std::function<void()> f)
+    {
+        if (!f || !live)
+            return;
+        std::latch done(1);
+        std::exception_ptr error;
+        event_queue.push([&done, &error, f = std::move(f)] {
+            try
+            {
+                f();
+            }
+            catch (...)
+            {
+                error = std::current_exception();
+            }
+            done.count_down();
+        });
+        platform.wake_event();
+        done.wait();
+        if (error)
+            std::rethrow_exception(std::move(error));
+    }
+
+    void execture_render(std::function<void()> f)
+    {
+        if (!f || !live)
+            return;
+        std::latch done(1);
+        std::exception_ptr error;
+        render_queue.push([&done, &error, f = std::move(f)] {
+            try
+            {
+                f();
+            }
+            catch (...)
+            {
+                error = std::current_exception();
+            }
+            done.count_down();
+        });
+        wake();
+        done.wait();
+        if (error)
+            std::rethrow_exception(std::move(error));
+    }
+
 #if PROBE_ENABLED
     void enable_probe(probe_options options)
     {
@@ -2392,47 +2418,11 @@ inline void runtime_visualizer::enqueue_render(std::function<void()> f)
 }
 inline void runtime_visualizer::execture_event(std::function<void()> f)
 {
-    if (!f || !impl->live)
-        return;
-    std::latch done(1);
-    std::exception_ptr error;
-    impl->event_queue.push([&done, &error, f = std::move(f)] {
-        try
-        {
-            f();
-        }
-        catch (...)
-        {
-            error = std::current_exception();
-        }
-        done.count_down();
-    });
-    impl->platform.wake_event();
-    done.wait();
-    if (error)
-        std::rethrow_exception(std::move(error));
+    impl->execture_event(std::move(f));
 }
 inline void runtime_visualizer::execture_render(std::function<void()> f)
 {
-    if (!f || !impl->live)
-        return;
-    std::latch done(1);
-    std::exception_ptr error;
-    impl->render_queue.push([&done, &error, f = std::move(f)] {
-        try
-        {
-            f();
-        }
-        catch (...)
-        {
-            error = std::current_exception();
-        }
-        done.count_down();
-    });
-    impl->wake();
-    done.wait();
-    if (error)
-        std::rethrow_exception(std::move(error));
+    impl->execture_render(std::move(f));
 }
 // 回调类型与内部存储使用同一个定义，注册阶段不跨线程写入
 inline void runtime_visualizer::register_initialize(std::function<void()> f)
