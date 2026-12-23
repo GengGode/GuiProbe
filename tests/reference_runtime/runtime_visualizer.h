@@ -229,20 +229,21 @@ private:
     std::unique_ptr<impl_t> impl;
 };
 
+#include <glad/glad.h>
+#include <spdlog/spdlog.h>
+#include <tbb/concurrent_queue.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <exception>
-#include <glad/glad.h>
 #include <latch>
 #include <mutex>
-#include <spdlog/spdlog.h>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <tbb/concurrent_queue.h>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -252,24 +253,27 @@ private:
     #ifndef NOMINMAX
         #define NOMINMAX
     #endif
+    #include <windows.h>
+
     #include <dwmapi.h>
     #include <shellapi.h>
-    #include <windows.h>
-    #include <windowsx.h>
 
+    #include <windowsx.h>
 #else
     #include <GL/glx.h>
+
     #include <X11/XKBlib.h>
     #include <X11/Xatom.h>
     #include <X11/Xutil.h>
     #include <X11/cursorfont.h>
     #include <X11/keysym.h>
+
+    #include <sys/eventfd.h>
+
     #include <cerrno>
     #include <cstdlib>
     #include <poll.h>
-    #include <sys/eventfd.h>
     #include <unistd.h>
-
 #endif
 
 inline bool runtime_visualizer::frame_slot::supported(std::uint64_t* p) noexcept
@@ -1445,8 +1449,6 @@ struct platform_detail
 #endif
 };
 
-#include "runtime_probe.h"
-
 struct frame_image
 {
     GLuint fbo = 0, color = 0, depth = 0;
@@ -1604,6 +1606,8 @@ private:
     frame_image* published = nullptr;
     frame_image* retained = nullptr;
 };
+
+#include "runtime_probe.h"
 
 struct runtime_visualizer::impl_t
 {
